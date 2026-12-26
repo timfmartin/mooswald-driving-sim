@@ -1,1 +1,130 @@
-# mooswald-driving-sim
+# Mooswald driving simulator
+
+Drive through Mooswald, a real district of Freiburg in Germany, or let [openpilot](https://github.com/commaai/openpilot) drive. The streets, lane markings, houses and trees come from open aerial photos, laser scans and maps. It runs in the browser with Three.js, and a small Python bridge connects it to openpilot's own simulator interface.
+
+![Paduaallee as openpilot sees it](docs/dashcam.jpg)
+
+This is a hobby project and not connected to comma.ai. It is for tests on the computer only: nothing here says how openpilot behaves on a real road.
+
+## Drive yourself
+
+Needs Node.js 22 or newer.
+
+    npm install
+    npm run dev
+
+Open the address it prints. W A S D drive, Space brakes hard, C changes the camera, R goes back to the start.
+
+## Let openpilot drive
+
+Made for Linux with a fast graphics card. Developed against openpilot commit `8acf040` (24 December 2026). Other versions may name their cameras or modules differently.
+
+**1. Set up openpilot once**, as in its own [guide](https://github.com/commaai/openpilot/tree/master/tools):
+
+    git clone https://github.com/commaai/openpilot.git ~/openpilot
+    cd ~/openpilot
+    git checkout 8acf040
+    tools/op.sh setup
+    source .venv/bin/activate
+    scons -u
+
+If the build says "LLVM not found", install LLVM (`sudo apt install llvm`) and build again. Without it the driving model is left out.
+
+**2. Build the simulator once.** Chrome or Chromium has to be installed too.
+
+    git clone https://github.com/timfmartin/mooswald-driving-sim.git ~/mooswald-driving-sim
+    cd ~/mooswald-driving-sim
+    npm install
+    npm run build
+
+**3. Start both**, each in its own terminal:
+
+    cd ~/openpilot && source .venv/bin/activate
+    ./openpilot/tools/sim/launch_openpilot.sh
+
+and
+
+    cd ~/openpilot && source .venv/bin/activate
+    python ~/mooswald-driving-sim/bridge/run_bridge.py
+
+A window opens and shows what the dashcam sees. Wait until openpilot is ready, then press **2** to engage it.
+
+| Key | |
+|---|---|
+| 2 | engage; while engaged: slower |
+| 1 | faster |
+| 3 | cancel |
+| W A S D | drive yourself; S also ends openpilot's control |
+| Z, X | indicator left, right |
+| C | show the other camera (window only) |
+| R | back to the start |
+| I | ignition |
+| Q | quit (terminal only; closing the window works too) |
+
+All other keys work in the window and in the terminal.
+
+Useful options: `--start padua` (all places are in `src/starts.ts`), `--graphics Medium`, `--no_wide` for one camera instead of two, `--openpilot <folder>` if it is not in `~/openpilot`. `--help` lists the rest.
+
+### Graphics card
+
+openpilot expects 20 pictures per second from two cameras with 1928 x 1208 pixels each. The window shows the rate that is reached, and the terminal says which graphics chip draws. If that is not the fast one:
+
+- `nvidia-smi` must list the card. If not, install NVIDIA's driver.
+- On laptops with two chips the bridge asks for the NVIDIA one. If that does not help, run `sudo prime-select nvidia` and log in again, or try `--browser_arg=--use-angle=vulkan`.
+- `chrome://gpu` shows whether WebGL is accelerated.
+
+If the pictures still come too late, use `--graphics Medium`, then `--no_wide`.
+
+## How it works
+
+    page: car, scene, two dashcams  --- pictures (NV12) and car state -->  bridge (Python)  -->  openpilot
+                                    <-- steering, throttle, brake -------
+
+- The bridge holds each answer back until the next picture is due, so the page runs at exactly 20 pictures per second and one simulated second is one real second.
+- The cameras have the focal lengths, size and mounting height that openpilot assumes. Position and heading are sent as real GPS coordinates.
+- The car steers and understeers like the Honda Civic 2022 that openpilot believes it is in.
+- At the edge of the district, about 2 km across, the car goes back to the start and openpilot is switched off.
+
+| Folder | |
+|---|---|
+| `src/` | the page: `vehicle.ts` car, `cameras.ts` dashcams, `link.ts` connection to the bridge, `world/` the district |
+| `bridge/` | connection to openpilot |
+| `public/` | the finished district and textures |
+| `pipeline/` | makes the district from open data |
+
+Tests of the bridge, without openpilot or a browser: `python3 -m unittest discover bridge/tests` (needs numpy).
+
+## Limits
+
+- There is no moving traffic, only parked cars, and nobody walks around. Traffic lights change, but openpilot does not stop for them by default.
+- Only the main roads have measured lane markings. Side streets have none, as in reality for most of them.
+- Always sunny and dry.
+
+## Build the district again
+
+Not needed for driving. It downloads a lot of data and takes a while.
+
+    pip install numpy pyarrow pyproj shapely scipy pillow opencv-python-headless mapbox_earcut jax optax
+    cd pipeline
+    ./fetch.sh geo                                                   # state data: heights, aerial photo, house shapes, streets
+    python3 -I city_model_fetch.py geo                               # the city's house model with aerial facade pictures
+    python3 city_model.py geo city.pkl                               # all houses in one file
+    python3 measure.py geo city.pkl work                             # fit of the house shapes, hidden places, roof pictures
+    python3 facade_net.py train work/patches.npy net.npz 40          # small network that finds windows, shutters, doors, balconies
+    python3 houses.py read city.pkl work/surf.npy light.json net.npz work/readings.pkl  # reads all facades, about 25 minutes
+    python3 build_world.py geo work ../public/world                  # houses, streets, trees, hedges
+    node trees/bake.cjs <folder with trees/index.html and ez-tree>   # tree models -> raw.json
+    python3 -I make_assets.py raw.json <ez-tree package> ../public   # trees and textures
+    ./buildcars.sh                                                   # parked cars, about two minutes
+
+## Data and credits
+
+These have to stay visible wherever the simulator is shown:
+
+- Buildings, terrain, surface heights, aerial photo: LGL, www.lgl-bw.de, [dl-de/by-2-0](https://www.govdata.de/dl-de/by-2-0), modified
+- House shapes and facades: Datengrundlage: Stadt Freiburg, www.freiburg.de, [dl-de/by-2-0](https://www.govdata.de/dl-de/by-2-0), modified
+- Streets, paths, trees, water, lamps, traffic lights: © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors (ODbL), via Overture Maps Foundation
+- Tree models, bark, leaves, grass: [ez-tree](https://github.com/dgreenheck/ez-tree) (MIT, see `THIRD_PARTY.md`)
+- Typeface: Barlow Semi Condensed (OFL)
+
+The parked cars are drawn from typical dimensions, without names or badges. All number plates are invented.

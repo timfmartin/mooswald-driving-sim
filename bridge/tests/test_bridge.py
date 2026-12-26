@@ -1,0 +1,230 @@
+"""Checks the bridge without openpilot and without a browser: python3 -m unittest discover bridge/tests
+
+Small stand-ins take the place of the openpilot modules that mooswald.world needs, and a plain web client takes the place of the page.
+"""
+import json
+import multiprocessing
+import sys
+import tempfile
+import threading
+import time
+import types
+import unittest
+import urllib.error
+import urllib.request
+from collections import namedtuple
+from math import cos, pi, radians, sin
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from mooswald import geo
+from mooswald.link import HEAD, HEIGHT, PICTURE, WIDTH, Link
+
+CAR = {'x': 0, 'y': 1.22, 'z': 0, 'yaw': 0, 'pitch': 0, 'roll': 0, 'speed': 0, 'accel': 0, 'climb': 0, 'yawRate': 0, 'pitchRate': 0, 'rollRate': 0, 'steer': 0, 'edge': False, 'hit': 0, 'ms': 5, 'commands': []}
+STRIDE, Y_HEIGHT, UV_HEIGHT = 2048, 1216, 608
+
+
+def install_stand_ins():
+  """The few names of openpilot/tools/sim that are used, with the same behaviour."""
+  vec3 = namedtuple('vec3', 'x y z')
+
+  class World:
+    def __init__(self, dual_camera):
+      self.dual_camera, self.image_lock, self.exit_event = dual_camera, multiprocessing.Semaphore(0), multiprocessing.Event()
+
+  class SimulatorState:
+    def __init__(self):
+      self.valid = self.is_engaged = False
+      self.gps, self.imu = types.SimpleNamespace(), types.SimpleNamespace()
+
+  class SimulatorBridge:
+    def __init__(self, dual_camera, high_quality):
+      self.dual_camera = dual_camera
+
+  modules = {
+    'openpilot.tools.sim.bridge.common': {'SimulatorBridge': SimulatorBridge, 'control_cmd_gen': lambda c: ('command', c)},
+    'openpilot.tools.sim.lib.common': {'W': WIDTH, 'H': HEIGHT, 'World': World, 'SimulatorState': SimulatorState, 'vec3': vec3},
+    'openpilot.tools.sim.lib.simulated_sensors': {'Camerad': type('Camerad', (), {})},
+    'openpilot.system.camerad.cameras.nv12_info': {'get_nv12_info': lambda w, h: (STRIDE, Y_HEIGHT, UV_HEIGHT, STRIDE * (Y_HEIGHT + UV_HEIGHT) + 4096)},
+  }
+  for name, content in modules.items():
+    parts = name.split('.')
+    for i in range(1, len(parts) + 1):
+      path = '.'.join(parts[:i])
+      if path not in sys.modules:
+        sys.modules[path] = types.ModuleType(path)
+        if i > 1:
+          setattr(sys.modules['.'.join(parts[:i - 1])], parts[i - 1], sys.modules[path])
+    sys.modules[name].__dict__.update(content)
+
+
+install_stand_ins()
+from openpilot.tools.sim.lib.common import SimulatorState  # noqa: E402
+
+from mooswald import world  # noqa: E402
+
+
+def body(car: dict, *shades: int) -> bytes:
+  return json.dumps(car).encode().ljust(HEAD) + b''.join(bytes([s]) * PICTURE for s in shades)
+
+
+def post(link: Link, data: bytes, **headers) -> dict:
+  request = urllib.request.Request(link.url.split('?')[0] + 'link/frame', data, {'Content-Type': 'application/octet-stream', **headers})
+  with urllib.request.urlopen(request, timeout=10) as r:
+    return json.load(r)
+
+
+class Coordinates(unittest.TestCase):
+  def test_known_points(self):
+    # from pyproj 3, EPSG:25832 to EPSG:4326
+    for (x, z), (lat, lon) in {(0, 0): (48.01822872, 7.81987977), (900, -900): (48.02644781, 7.83176364), (-900, 900): (48.01000842, 7.80799968)}.items():
+      got = geo.to_wgs84(x, z)
+      self.assertAlmostEqual(got[0], lat, 7)
+      self.assertAlmostEqual(got[1], lon, 7)
+
+  def test_true_north(self):
+    lat, lon, convergence = geo.to_wgs84(0, 0)
+    lat2, lon2, _ = geo.to_wgs84(0, -500)  # 500 m along the north of the map
+    drift = (lon2 - lon) * cos(radians(lat)) / (lat2 - lat)
+    self.assertAlmostEqual(drift, sin(radians(convergence)), 3)
+    self.assertAlmostEqual(geo.bearing(pi, 0), 0)
+    self.assertAlmostEqual(geo.bearing(pi / 2, 0), 90)  # east
+    self.assertAlmostEqual(geo.bearing(0, 0), 180)
+
+
+class Sensors(unittest.TestCase):
+  def read(self, **car):
+    state = SimulatorState()
+    world.sensors({**CAR, **car}, state)
+    device = lambda v: np.array([-v.z, -v.y, -v.x])  # as in openpilot's locationd  # noqa: E731
+    return state, device(state.imu.accelerometer), device(state.imu.gyroscope)
+
+  def test_standing(self):
+    state, accel, gyro = self.read()
+    np.testing.assert_allclose(accel, [0, 0, -9.81])
+    np.testing.assert_allclose(gyro, 0)
+    self.assertTrue(state.valid)
+
+  def test_left_turn(self):
+    _, accel, gyro = self.read(speed=10, yawRate=.3, accel=1)
+    np.testing.assert_allclose(accel, [1, -3, -9.81])  # pushed towards the left, y points right
+    np.testing.assert_allclose(gyro, [0, 0, -.3])      # z points down, so a left turn is negative
+
+  def test_uphill(self):
+    _, accel, gyro = self.read(pitch=.1, pitchRate=.02)
+    np.testing.assert_allclose(accel, [9.81 * sin(.1), 0, -9.81 * cos(.1)])
+    np.testing.assert_allclose(gyro, [0, .02, 0])
+
+  def test_velocity_towards_east(self):
+    state, _, _ = self.read(yaw=pi / 2, speed=10, climb=.5)
+    north, east, down = -state.velocity.y, state.velocity.x, state.velocity.z  # as in openpilot's simulated_sensors
+    self.assertAlmostEqual(east, 10, 2)
+    self.assertAlmostEqual(north, 10 * sin(radians(.877)), 2)  # the map's east is not quite the true one
+    self.assertAlmostEqual(down, -.5)
+    self.assertAlmostEqual(state.imu.bearing, 89.12, 2)
+
+
+class Exchange(unittest.TestCase):
+  def setUp(self):
+    folder = tempfile.TemporaryDirectory()
+    self.addCleanup(folder.cleanup)
+    self.page = Path(folder.name) / 'dist'
+    self.page.mkdir()
+    (self.page / 'index.html').write_text('page')
+    (self.page.parent / 'secret').write_text('no')
+
+  def start(self, wide=True, **options):
+    queue = multiprocessing.Queue()
+    made = {}
+    worker = threading.Thread(target=lambda: made.update(world=world.MooswaldWorld(queue, wide, self.page, 'padua', browser='none', **options)))
+    links = []
+    real = world.Link
+    world.Link = lambda *a: links.append(real(*a)) or links[0]
+    worker.start()
+    while not links:
+      time.sleep(.01)
+    world.Link = real
+    first = post(links[0], body({**CAR, 'commands': ['cruise_down']}, *([10, 20] if wide else [10])))
+    worker.join(5)
+    self.addCleanup(made['world'].close, 'test over')
+    return made['world'], first, queue
+
+  def test_pictures_arrive(self):
+    w, first, queue = self.start()
+    self.assertEqual((int(w.road_image[0, 0]), int(w.wide_road_image[-1, -1])), (10, 20))
+    self.assertTrue(w.image_lock.acquire(timeout=1))
+    self.assertFalse(w.image_lock.acquire(timeout=.05))
+    self.assertEqual(queue.get(timeout=1), ('command', 'cruise_down'))
+    self.assertEqual((first['steer'], first['throttle'], first['engaged'], first['coast'], first['dt']), (0, 0, False, True, .05))
+    post(w.link, body(CAR, 30, 40))
+    self.assertEqual((int(w.road_image[0, 0]), int(w.wide_road_image[0, 0])), (30, 40))
+
+  def test_pace(self):
+    w, _, _ = self.start(wide=False)
+    data, begin, steps = body(CAR, 1), time.monotonic(), []
+    for _ in range(40):
+      steps.append(post(w.link, data)['dt'])
+    self.assertAlmostEqual(time.monotonic() - begin, 2, delta=.12)  # 40 pictures, 20 per second
+    self.assertAlmostEqual(sum(steps), 2, delta=.12)                # simulated time is real time
+    self.assertLess(w.link.late, 3)
+    time.sleep(.4)
+    post(w.link, data)
+    self.assertLessEqual(post(w.link, data)['dt'], .1)              # no jump after a pause
+
+  def test_controls(self):
+    w, _, _ = self.start(wide=False)
+    state, data = SimulatorState(), body({**CAR, 'speed': 5}, 1)
+    w.read_sensors(state)
+    self.assertAlmostEqual(abs(state.velocity.y), 0, 5)
+    w.apply_controls(0, 1.0, 0)
+    w.apply_controls(0, 0, 0)  # a key press lasts one round of the bridge, but keeps working for a moment
+    self.assertEqual(post(w.link, data)['throttle'], 1)
+    time.sleep(world.HOLD)
+    w.apply_controls(0, 0, 0)
+    self.assertEqual(post(w.link, data)['throttle'], 0)
+    state.is_engaged = True
+    w.read_sensors(state)
+    w.apply_controls(np.float64(-12.5), np.float64(0), np.float64(.25))
+    got = post(w.link, data)
+    self.assertEqual((got['steer'], got['throttle'], got['brake'], got['engaged'], got['coast']), (-12.5, 0, .25, True, False))
+    w.reset()
+    w.apply_controls(-12.5, 0, .25)
+    got = post(w.link, data)
+    self.assertEqual((got['reset'], got['steer'], got['brake']), (True, 0, 0))
+    self.assertFalse(post(w.link, data)['reset'])
+
+  def test_edge_of_the_district(self):
+    w, _, queue = self.start(wide=False)
+    queue.get(timeout=1)
+    w.read_sensors(types.SimpleNamespace(is_engaged=True, gps=types.SimpleNamespace(), imu=types.SimpleNamespace()))
+    post(w.link, body({**CAR, 'edge': True}, 1))
+    self.assertEqual(queue.get(timeout=1), ('command', 'cruise_cancel'))
+    w.apply_controls(10, 1, 0)
+    self.assertEqual(post(w.link, body(CAR, 1))['throttle'], 0)
+
+  def test_only_our_page_may_talk(self):
+    w, _, _ = self.start(wide=False)
+    root = w.link.url.split('?')[0]
+    with urllib.request.urlopen(root) as r:
+      self.assertEqual(r.read(), b'page')
+    for path, headers in (('../secret', {}), ('%2e%2e/secret', {}), ('missing', {}), ('', {'Host': 'example.com'})):
+      with self.assertRaises(urllib.error.HTTPError):
+        urllib.request.urlopen(urllib.request.Request(root + path, headers=headers))
+    for headers in ({'Origin': 'http://example.com'}, {'Host': 'example.com'}):
+      with self.assertRaises((urllib.error.HTTPError, urllib.error.URLError, ConnectionError)):
+        post(w.link, body(CAR, 1), **headers)
+    with self.assertRaises((urllib.error.HTTPError, urllib.error.URLError, ConnectionError)):
+      post(w.link, body(CAR, 1)[:-1])
+
+  def test_padding(self):
+    picture = np.arange(PICTURE, dtype=np.uint32).astype(np.uint8).reshape(-1, WIDTH)
+    data = np.frombuffer(world.nv12_camerad(object)().rgb_to_yuv(picture), np.uint8)
+    self.assertEqual(data.size, STRIDE * (Y_HEIGHT + UV_HEIGHT) + 4096)
+    np.testing.assert_array_equal(data[:STRIDE * HEIGHT].reshape(-1, STRIDE)[:, :WIDTH], picture[:HEIGHT])
+    np.testing.assert_array_equal(data[STRIDE * Y_HEIGHT:][:STRIDE * HEIGHT // 2].reshape(-1, STRIDE)[:, :WIDTH], picture[HEIGHT:])
+
+
+if __name__ == '__main__':
+  unittest.main()

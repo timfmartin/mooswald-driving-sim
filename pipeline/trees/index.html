@@ -1,0 +1,9 @@
+<script type="importmap">{"imports":{"three":"./three.module.js"}}</script><script type="module">
+import {Tree,TreePreset} from './ez-tree.es.js';
+window.names=Object.keys(TreePreset);
+const b64=a=>{const u=new Uint8Array(a.buffer,a.byteOffset,a.byteLength);let s='';for(let i=0;i<u.length;i+=32768)s+=String.fromCharCode(...u.subarray(i,i+32768));return btoa(s)};
+window.bake=(name,seed,tweak)=>{const t=new Tree();t.loadPreset(name);t.options.seed=seed;for(const[k,v]of Object.entries(tweak||{})){const p=k.split('.');let o=t.options;while(p.length>1)o=o[p.shift()];o[p[0]]=v}t.generate();
+ const out={name,leaf:t.options.leaves.type,bark:t.options.bark.type};
+ for(const[k,m]of[['b',t.branchesMesh],['l',t.leavesMesh]]){const g=m.geometry,A=g.attributes;out[k]={p:b64(new Float32Array(A.position.array)),n:b64(new Float32Array(A.normal.array)),u:b64(new Float32Array(A.uv.array)),i:b64(new Uint32Array(g.index.array)),tris:g.index.count/3,verts:A.position.count}}
+ return out};window.ok=true;
+</script>

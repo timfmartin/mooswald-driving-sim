@@ -1,0 +1,28 @@
+:root { color-scheme: dark; font: 16px/1.45 "Barlow Semi Condensed", system-ui, sans-serif; font-weight: 600; --line: #2b3a44; --sign: #1f4f9c; }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { margin: 0; height: 100%; background: #0b1014; color: #eef2f4; overflow: hidden; }
+#view { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+
+#title { position: fixed; left: clamp(16px, 5vw, 64px); top: 50%; transform: translateY(-50%); width: min(400px, calc(100vw - 32px)); padding: 24px; background: #0e161ceb; border: 1px solid var(--line); border-radius: 6px; }
+#title h1 { margin: 0 0 8px; font-size: 1.9rem; line-height: 1.12; font-weight: 700; text-wrap: balance; }
+#title p { margin: 0 0 20px; color: #b9c6ce; }
+#title label { display: grid; grid-template-columns: 84px 1fr; align-items: center; margin-bottom: 10px; }
+select, button { font: inherit; color: inherit; min-height: 42px; border-radius: 4px; border: 1px solid var(--line); background: #16212a; padding: 0 12px; min-width: 0; }
+button { width: 100%; margin-top: 8px; background: var(--sign); border-color: var(--sign); font-weight: 700; font-size: 1.1rem; cursor: pointer; }
+button:hover:enabled { background: #2a62bb; }
+button:disabled { background: #16212a; border-color: var(--line); color: #9fb0ba; cursor: default; }
+:focus-visible { outline: 3px solid #ffce1f; outline-offset: 2px; }
+dl { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 16px; margin: 20px 0 0; }
+dl div { display: flex; gap: 8px; white-space: nowrap; }
+dt { color: #ffce1f; }
+dd { margin: 0; color: #b9c6ce; }
+
+#hud { position: fixed; left: 16px; top: 16px; padding: 10px 16px; background: #0e161cd9; border-radius: 6px; font-variant-numeric: tabular-nums; min-width: 150px; }
+#hud b { font-size: 2.2rem; line-height: 1; font-weight: 700; }
+#hud div:empty { display: none; }
+#note { color: #ffce1f; }
+#pace { color: #9fb0ba; font-size: .85rem; }
+#hud.slow #pace { color: #ff8a6b; }
+footer { position: fixed; right: 0; bottom: 0; max-width: 100%; padding: 3px 8px; background: #0e161cb3; color: #c9d3d9; font-size: .72rem; }
+@media (max-height: 620px) { #title { padding: 16px; } #title p { margin-bottom: 10px; } dl { margin-top: 12px; } }

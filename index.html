@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Mooswald driving simulator</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+</head>
+<body>
+<canvas id="view" aria-label="Simulator view"></canvas>
+<div id="hud" hidden>
+  <div id="drive"><b id="speed">0</b> km/h</div>
+  <div id="street"></div>
+  <div id="note" role="status"></div>
+  <div id="pace"></div>
+</div>
+<main id="title">
+  <h1>Mooswald driving simulator</h1>
+  <p>Real streets of Freiburg, measured from open aerial photos and laser scans. Drive yourself, or let openpilot drive.</p>
+  <label>Start <select id="start"></select></label>
+  <label>Graphics <select id="graphics"><option>High</option><option>Medium</option><option>Low</option></select></label>
+  <button id="go" disabled>Loading 0%</button>
+  <dl>
+    <div><dt>W A S D</dt><dd>Drive</dd></div>
+    <div><dt>Space</dt><dd>Full brake</dd></div>
+    <div><dt>C</dt><dd>Change camera</dd></div>
+    <div><dt>R</dt><dd>Back to the start</dd></div>
+  </dl>
+</main>
+<footer>Map data: LGL, www.lgl-bw.de, dl-de/by-2-0, modified. Datengrundlage: Stadt Freiburg, www.freiburg.de, dl-de/by-2-0, modified. © OpenStreetMap contributors, Overture Maps Foundation. Trees: ez-tree.</footer>
+<script type="module" src="./src/main.ts"></script>
+</body>
+</html>

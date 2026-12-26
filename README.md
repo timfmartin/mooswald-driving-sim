@@ -13,7 +13,7 @@ Needs Node.js 22 or newer.
     npm install
     npm run dev
 
-Open the address it prints. W A S D drive, Space brakes hard, C changes the camera, R goes back to the start.
+Open the address it prints. W A S D drive, Space brakes hard, C changes the camera, R goes back to the start. The start screen also sets how much traffic there is.
 
 ## Let openpilot drive
 
@@ -66,7 +66,7 @@ For openpilot's own modeld leave out both `BLOCK=modeld` and `--onnx`.
 
 All other keys work in the window and in the terminal.
 
-Useful options: `--start padua` (all places are in `src/starts.ts`), `--graphics Medium`, `--no_wide` for one camera instead of two, `--onnx other.onnx` for another driving model of the same kind, `--onnx_threads`, `--openpilot <folder>` if it is not in `~/openpilot`. `--help` lists the rest.
+Useful options: `--start padua` (all places are in `src/starts.ts`), `--traffic none` (or `light`, `normal`, `dense`), `--graphics Medium`, `--no_wide` for one camera instead of two, `--onnx other.onnx` for another driving model of the same kind, `--onnx_threads`, `--openpilot <folder>` if it is not in `~/openpilot`. `--help` lists the rest.
 
 ### Graphics card
 
@@ -78,6 +78,17 @@ openpilot expects 20 pictures per second from two cameras with 1928 x 1208 pixel
 
 If the pictures still come too late, use `--graphics Medium`, then `--no_wide`.
 
+## Traffic
+
+Other cars drive on the main roads, in the lanes measured from the aerial photo: about 110 with `light` traffic, 210 with `normal` and 300 to 370 with `dense`. They
+
+- keep their distance, each driver a little differently, and keep to the speed limits and slow down for curves,
+- stop at red lights, give way at junctions and let each other merge,
+- show brake lights and indicators,
+- see your car, brake for it and wait behind it. They do not change lanes to overtake.
+
+R and every new start begin with the same cars in the same places, so a test can be repeated. How the traffic goes on from there also depends on what your car does. Hitting a car stops yours and is reported as a collision.
+
 ## How it works
 
     page: car, scene, two dashcams  --- pictures (NV12) and car state -->  bridge (Python)  -->  openpilot
@@ -85,12 +96,13 @@ If the pictures still come too late, use `--graphics Medium`, then `--no_wide`.
 
 - The bridge holds each answer back until the next picture is due, so the page runs at exactly 20 pictures per second and one simulated second is one real second.
 - The cameras have the focal lengths, size and mounting height that openpilot assumes. Position and heading are sent as real GPS coordinates.
+- openpilot sees the other cars only through the cameras: there is no radar in the simulator.
 - The car steers and understeers like the Honda Civic 2022 that openpilot believes it is in.
 - At the edge of the district, about 2 km across, the car goes back to the start and openpilot is switched off.
 
 | Folder | |
 |---|---|
-| `src/` | the page: `vehicle.ts` car, `cameras.ts` dashcams, `link.ts` connection to the bridge, `world/` the district |
+| `src/` | the page: `vehicle.ts` car, `cameras.ts` dashcams, `traffic.ts` the other cars, `link.ts` connection to the bridge, `world/` the district |
 | `bridge/` | connection to openpilot |
 | `public/` | the finished district and textures |
 | `pipeline/` | makes the district from open data |
@@ -99,7 +111,7 @@ Tests of the bridge, without openpilot or a browser: `python3 -m unittest discov
 
 ## Limits
 
-- There is no moving traffic, only parked cars, and nobody walks around. Traffic lights change. Since version 1.0 openpilot is meant to stop at red ones on supported cars; whether it does so in here is not tested.
+- Other cars drive on the main roads only, not in the side streets. There are no buses, trucks, cyclists or people on foot. Traffic lights change, all with the same simple cycle. Since version 1.0 openpilot is meant to stop at red ones on supported cars; whether it does so in here is not tested.
 - Only the main roads have measured lane markings. Side streets have none, as in reality for most of them.
 - Always sunny and dry.
 
@@ -116,9 +128,10 @@ Not needed for driving. It downloads a lot of data and takes a while.
     python3 facade_net.py train work/patches.npy net.npz 40          # small network that finds windows, shutters, doors, balconies
     python3 houses.py read city.pkl work/surf.npy light.json net.npz work/readings.pkl  # reads all facades, about 25 minutes
     python3 build_world.py geo work ../public/world                  # houses, streets, trees, hedges
+    python3 -B lanes.py work/streets.pkl geo/ov_segment.parquet ../public/world  # lanes for the traffic, from the measured markings
     node trees/bake.cjs <folder with trees/index.html and ez-tree>   # tree models -> raw.json
     python3 -I make_assets.py raw.json <ez-tree package> ../public   # trees and textures
-    ./buildcars.sh                                                   # parked cars, about two minutes
+    ./buildcars.sh                                                   # models of the cars, about two minutes
 
 ## Data and credits
 
@@ -130,4 +143,4 @@ These have to stay visible wherever the simulator is shown:
 - Tree models, bark, leaves, grass: [ez-tree](https://github.com/dgreenheck/ez-tree) (MIT, see `THIRD_PARTY.md`)
 - Typeface: Barlow Semi Condensed (OFL)
 
-The parked cars are drawn from typical dimensions, without names or badges. All number plates are invented.
+The cars are drawn from typical dimensions, without names or badges. All number plates are invented.

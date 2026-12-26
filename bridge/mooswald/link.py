@@ -19,8 +19,9 @@ mimetypes.add_type('text/javascript', '.js')
 
 
 class Link:
-  def __init__(self, page: Path, wide: bool, start: str, on_frame, get_order, port: int = 0, graphics: str = 'High', rate: float = 20.0):
-    self.page, self.config, self.pictures = page.resolve(), {'wide': wide, 'start': start}, 2 if wide else 1
+  def __init__(self, page: Path, wide: bool, start: str, on_frame, get_order, port: int = 0, graphics: str = 'High', rate: float = 20.0,
+               traffic: str = 'normal'):
+    self.page, self.config, self.pictures = page.resolve(), {'wide': wide, 'start': start, 'traffic': traffic}, 2 if wide else 1
     self.on_frame, self.get_order, self.period = on_frame, get_order, 1 / rate
     self.frames, self.late, self.last_frame = 0, 0, 0.0
     self._due = self._sent = 0.0

@@ -9,6 +9,7 @@ import { Keys } from './keys';
 import { askConfig, follow, type Order } from './link';
 import { buildScene } from './scene';
 import { STARTS } from './starts';
+import { TRAFFIC, type Amount } from './traffic';
 import { CAR, Vehicle, type Controls } from './vehicle';
 import { surfaceAt } from './world/data';
 import { EDGE } from './world/physics';
@@ -26,19 +27,21 @@ async function start() {
   const loading = (p: number) => { const t = `Loading ${Math.round(p * 100)}%`; go.textContent = t; if (linked) note.textContent = t; };
   hud.hidden = !linked; title.hidden = linked;
 
-  const place = $<HTMLSelectElement>('start'), graphics = $<HTMLSelectElement>('graphics');
+  const place = $<HTMLSelectElement>('start'), graphics = $<HTMLSelectElement>('graphics'), traffic = $<HTMLSelectElement>('traffic');
   place.replaceChildren(...STARTS.map((s) => new Option(s.name, s.id)));
   place.value = STARTS.find((s) => s.id === (config?.start ?? query.get('start')))?.id ?? STARTS[0].id;
+  const wanted = config?.traffic ?? query.get('traffic') ?? ''; traffic.value = wanted in TRAFFIC ? wanted : 'normal';
   graphics.value = level; graphics.onchange = () => setLevel(graphics.value as Level);
 
-  const world = await buildScene(renderer, loading), { scene } = world, ego = await buildEgo(), car = new Vehicle(world.physics);
+  const world = await buildScene(renderer, loading), { scene } = world, ego = await buildEgo(), car = new Vehicle(world.physics, () => world.traffic.cars);
   ego.root.rotation.order = 'YXZ'; scene.add(ego.root); world.finish();
   const rig = new THREE.Object3D(); rig.rotation.order = 'YXZ'; scene.add(rig); // follows the car, but is not hidden with it: the dashcams hang here
-  const reset = () => { const s = STARTS.find((q) => q.id === place.value)!; car.place(s.x, s.z, s.yaw); }; reset(); place.onchange = reset;
+  const me = () => ({ x: car.pos.x, y: car.pos.y, z: car.pos.z, yaw: car.yaw, speed: car.speed, width: CAR.size.width, length: CAR.size.length });
+  const reset = () => { const s = STARTS.find((q) => q.id === place.value)!; car.place(s.x, s.z, s.yaw); world.restart(me(), traffic.value as Amount); }; reset(); place.onchange = traffic.onchange = reset;
 
   /** Lets the car drive for `dt` seconds and brings the scene up to date. True when it reached the edge of the district and is back at the start. */
   function step(dt: number, c: Controls) {
-    car.step(dt, c); const edge = Math.max(Math.abs(car.pos.x), Math.abs(car.pos.z)) > EDGE - .5; if (edge) reset();
+    world.drive(dt, me()); car.step(dt, c); const edge = Math.max(Math.abs(car.pos.x), Math.abs(car.pos.z)) > EDGE - .5; if (edge) reset();
     settle(dt); return edge;
   }
   function settle(dt: number) {

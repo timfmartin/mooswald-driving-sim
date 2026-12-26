@@ -8,9 +8,9 @@ import { wheelGeometry } from './world/wheels';
 export async function buildEgo() {
   const kit = await carKit(0, true), { wheel, front, rear, track, rim } = kit.type, root = new THREE.Group(), group = new THREE.Group();
   root.add(group);
-  const paint = new THREE.InstancedBufferAttribute(new Float32Array(new THREE.Color(0x2c5f8a).toArray()), 3);
+  const paint = new THREE.InstancedBufferAttribute(new Float32Array(new THREE.Color(0x2c5f8a).toArray()), 3), live = new THREE.InstancedBufferAttribute(new Float32Array([0, 0, 0, 5]), 4);
   for (const [g, m] of [[kit.near, kit.solid], [kit.pane, kit.glass]] as const) {
-    g.setAttribute('paint', paint);
+    g.setAttribute('paint', paint); g.setAttribute('live', live);
     const o = new THREE.InstancedMesh(g, m, 1);
     o.setMatrixAt(0, new THREE.Matrix4()); o.frustumCulled = false; o.castShadow = m === kit.solid; o.receiveShadow = m === kit.solid; o.renderOrder = m === kit.glass ? 2 : 0;
     group.add(o);

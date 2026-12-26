@@ -7,6 +7,9 @@ import { box, merge, painted, tint, tube } from './shapes';
 
 export interface Obstacle { x: number; y: number; z: number; r?: number; h: number; hx?: number; hz?: number; yaw?: number; /** a low platform to step onto, not a wall */ floor?: boolean }
 
+/** A car as it is drawn. k: model, c: its colour, tilt: nose down, spin and steer: turn of the wheels, lights: see LIT in traffic.ts, plate: 0 to 15. */
+export interface ShownCar { x: number; y: number; z: number; yaw: number; k: number; c: number; tilt: number; spin: number; steer: number; lights: number; plate: number }
+
 const Y = new THREE.Vector3(0, 1, 0);
 
 /** Instances grouped in 80 m squares, so squares that are far away can be switched off. */
@@ -83,21 +86,29 @@ export async function buildStreet(data: WorldData, clear: (x: number, z: number,
   group.add(flat(rail, 0x85898c, .7));
   group.add(streetSigns(signs));
 
-  // parked cars: the nearest ones in full detail
-  const NEAR = 4, FAR = 14, paints = kits.map((k) => k.paint.map((c) => new THREE.Color(c))), last = new THREE.Vector3(1e9), U = new THREE.Quaternion(), X = new THREE.Vector3(1, 0, 0);
+  // parked and moving cars: the nearest ones in full detail
+  const NEAR = 5, FAR = 18, paints = kits.map((k) => k.paint.map((c) => new THREE.Color(c))), last = new THREE.Vector3(1e9), U = new THREE.Quaternion(), X = new THREE.Vector3(1, 0, 0), ONE = new THREE.Vector3(1, 1, 1);
   const sets = kits.map((k, i) => [k.near, k.far, k.tiny].map((geo, l) => {
-    const cap = l === 2 ? Math.max(1, parked.filter((c) => c.k === i).length) : l ? FAR : NEAR, paint = new THREE.InstancedBufferAttribute(new Float32Array(cap * 3), 3); geo.setAttribute('paint', paint);
-    if (!l) k.pane.setAttribute('paint', paint);
-    const made = (l ? [k.all] : [k.solid, k.glass]).map((m) => { const o = new THREE.InstancedMesh(m === k.glass ? k.pane : geo, m, cap); o.count = 0; o.frustumCulled = false; o.receiveShadow = m !== k.glass; o.castShadow = false; if (m === k.glass) o.renderOrder = 2; group.add(o); return o; }); if (made[1]) made[1].instanceMatrix = made[0].instanceMatrix; return { made, paint };
+    const cap = l === 2 ? 60 + parked.filter((c) => c.k === i).length : l ? FAR : NEAR, paint = new THREE.InstancedBufferAttribute(new Float32Array(cap * 3), 3), live = new THREE.InstancedBufferAttribute(new Float32Array(cap * 4), 4);
+    for (const g of l ? [geo] : [geo, k.pane]) { g.setAttribute('paint', paint); g.setAttribute('live', live); }
+    const made = (l ? [k.all] : [k.solid, k.glass]).map((m) => { const o = new THREE.InstancedMesh(m === k.glass ? k.pane : geo, m, cap); o.count = 0; o.frustumCulled = false; o.receiveShadow = m !== k.glass; o.castShadow = false; if (m === k.glass) o.renderOrder = 2; group.add(o); return o; }); if (made[1]) made[1].instanceMatrix = made[0].instanceMatrix; return { made, paint, live, cap };
   }));
   const shade = kits.map((k) => { const o = new THREE.InstancedMesh(k.tiny, k.all, NEAR + FAR); o.count = 0; o.frustumCulled = false; o.castShadow = true; group.add(o); shadowOnly.push(o); return o; });
-  function cars(p: THREE.Vector3) {
-    if (Math.hypot(p.x - last.x, p.z - last.z) < 3) return; last.copy(p); const used = sets.map(() => [0, 0, 0]), close = parked.map((c) => ({ c, d: Math.hypot(c.x - p.x, c.z - p.z) })).filter((q) => q.d < 300 * Q.far).sort((a, b) => a.d - b.d);
-    for (const { c, d } of close) { const u = used[c.k], l = d < Q.cars * .34 && u[0] < NEAR ? 0 : d < Q.cars * 1.4 && u[1] < FAR ? 1 : 2, { made: [o], paint } = sets[c.k][l], i = used[c.k][l]++; M.compose(P.set(c.x, c.y, c.z), R.setFromAxisAngle(Y, c.yaw).multiply(U.setFromAxisAngle(X, c.tilt)), S.set(1, 1, 1)); o.setMatrixAt(i, M); if (l < 2) shade[c.k].setMatrixAt(u[0] + u[1] - 1, M); paints[c.k][c.c].toArray(paint.array, i * 3); }
-    sets.forEach((s, k) => s.forEach(({ made, paint }, l) => { for (const o of made) { o.count = used[k][l]; o.visible = o.count > 0; } made[0].instanceMatrix.needsUpdate = true; paint.needsUpdate = true; }));
+  const still = parked.map((c, i) => ({ c: { ...c, spin: i, steer: 0, lights: 0, plate: i * 7 % 16 } as ShownCar, d: 0 })); let close: typeof still = [], busy = false;
+  function cars(p: THREE.Vector3, moving: readonly ShownCar[]) {
+    const went = Math.hypot(p.x - last.x, p.z - last.z) >= 3; if (!went && !moving.length && !busy) return; busy = moving.length > 0;
+    if (went) { last.copy(p); for (const q of still) q.d = Math.hypot(q.c.x - p.x, q.c.z - p.z); close = still.filter((q) => q.d < 300 * Q.far); }
+    const used = sets.map(() => [0, 0, 0]), all = close.concat(moving.map((c) => ({ c, d: Math.hypot(c.x - p.x, c.z - p.z) })).filter((q) => q.d < 700 * Q.far)).sort((a, b) => a.d - b.d);
+    for (const { c, d } of all) {
+      const u = used[c.k], l = d < Q.cars * .34 && u[0] < NEAR ? 0 : d < Q.cars * 1.4 && u[1] < FAR ? 1 : 2, { made: [o], paint, live, cap } = sets[c.k][l]; if (u[l] >= cap) continue;
+      const i = u[l]++; M.compose(P.set(c.x, c.y, c.z), R.setFromAxisAngle(Y, c.yaw).multiply(U.setFromAxisAngle(X, c.tilt)), ONE); o.setMatrixAt(i, M); if (l < 2) shade[c.k].setMatrixAt(u[0] + u[1] - 1, M);
+      paints[c.k][c.c].toArray(paint.array, i * 3); live.setXYZW(i, c.spin, c.steer, c.lights, c.plate);
+    }
+    sets.forEach((s, k) => s.forEach(({ made, paint, live }, l) => { for (const o of made) { o.count = used[k][l]; o.visible = o.count > 0; } if (used[k][l]) made[0].instanceMatrix.needsUpdate = paint.needsUpdate = live.needsUpdate = true; }));
     shade.forEach((o, k) => { o.count = used[k][0] + used[k][1]; o.userData.on = o.count > 0; o.instanceMatrix.needsUpdate = true; });
   }
-  return { group, obstacles, count: parked.length, update: (p: THREE.Vector3) => { scatters.forEach((s) => s.update(p)); cars(p); } };
+  const models = kits.map(({ type: { L, W, wheel, front, rear, share }, paint }) => ({ L, W, wheel, front, rear, share, colours: paint.length }));
+  return { group, obstacles, models, update: (p: THREE.Vector3, moving: readonly ShownCar[]) => { scatters.forEach((s) => s.update(p)); cars(p, moving); } };
 }
 
 /** Blue street signs with the real names, all drawn from one texture. */

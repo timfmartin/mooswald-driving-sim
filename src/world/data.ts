@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { Net } from '../traffic';
 import { loadSurfaces, loadTexture, type Surfaces } from './textures';
 
 /** Everything the pipeline exports, loaded once at start. World space: x east, z south, y up, metres. */
@@ -14,7 +15,7 @@ export interface Meta { buildings: number; polygons: number; vertices: number; t
 interface Part { q: number; uq: number; p: string; n: string; u: string; i: string; wide: number }
 export interface TreeModel { name: string; leaf: string; bark: string; crown: number; lod: { b: Part; l: Part }[] }
 export interface WorldData {
-  meta: Meta; roads: Road[]; streets: RoadData; heights: Int16Array; buildings: ArrayBuffer; trees: Int16Array; fences: Int16Array; /** x, z, height in cm, colour in the aerial photo as r|g<<8 and b */ shrubs: Int16Array; models: TreeModel[]; surfaces: Surfaces;
+  meta: Meta; roads: Road[]; streets: RoadData; /** where the other cars drive */ lanes: Net; heights: Int16Array; buildings: ArrayBuffer; trees: Int16Array; fences: Int16Array; /** x, z, height in cm, colour in the aerial photo as r|g<<8 and b */ shrubs: Int16Array; models: TreeModel[]; surfaces: Surfaces;
   ground: THREE.Texture; cover: THREE.Texture; lines: THREE.Texture; street: THREE.Texture; dir: THREE.Texture; roofs: THREE.Texture; map: HTMLImageElement; leaves: Record<string, THREE.Texture>; bark: Record<string, [THREE.Texture, THREE.Texture]>;
 }
 
@@ -78,15 +79,15 @@ export async function loadWorld(onProgress: (f: number) => void): Promise<WorldD
   const json = async (n: string) => { const r = await fetch(`${W}${n}.json`); if (!r.ok) throw new Error(`Could not load ${n} (${r.status})`); return r.json(); };
   const bin = (n: string) => step(json(n).then(([s]: [string]) => bytes(s))), tex = (n: string, o: Parameters<typeof loadTexture>[1]) => step(loadTexture(n, o));
   const kinds = ['ash', 'aspen', 'oak', 'pine'], barks = ['oak', 'birch', 'pine'];
-  const [meta, roads, road3d, h, buildings, t, f, sh, models, ground, cover, lines, street, dir, roofs, map, surfaces, leaves, bark] = await Promise.all([
-    step(json('meta')), step(json('roads')), step(json('road3d')), bin('terrain'), bin('buildings'), bin('trees'), bin('fences'), bin('shrubs'), step(json('trees3d')),
+  const [meta, roads, road3d, lanes, h, buildings, t, f, sh, models, ground, cover, lines, street, dir, roofs, map, surfaces, leaves, bark] = await Promise.all([
+    step(json('meta')), step(json('roads')), step(json('road3d')), step(json('lanes')), bin('terrain'), bin('buildings'), bin('trees'), bin('fences'), bin('shrubs'), step(json('trees3d')),
     tex(W + 'ground.jpg', { srgb: true }), tex(W + 'cover.jpg', {}), tex(W + 'lines.png', { mips: false }), tex(W + 'street.png', { mips: false }), tex(W + 'dir.png', { nearest: true }), tex(W + 'roofs.jpg', { srgb: true }),
     step(new Promise<HTMLImageElement>((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => no(new Error('Could not load the map')); i.src = W + 'map.jpg'; })),
     step(loadSurfaces()), step(Promise.all(kinds.map((k) => loadTexture(`tex/leaf_${k}.webp`, { srgb: true, flip: true })))),
     step(Promise.all(barks.map((k) => Promise.all([loadTexture(`tex/bark_${k}_color.jpg`, { srgb: true, repeat: true, flip: true }), loadTexture(`tex/bark_${k}_normal.jpg`, { repeat: true, flip: true })])))),
   ]);
   H = new Int16Array(h); const streets = unpackRoads(road3d);
-  return { meta, roads, streets, heights: H, buildings, trees: new Int16Array(t), fences: new Int16Array(f), shrubs: new Int16Array(sh), models, surfaces, ground, cover, lines, street, dir, roofs, map, leaves: Object.fromEntries(kinds.map((k, i) => [k, leaves[i]])), bark: Object.fromEntries(barks.map((k, i) => [k, bark[i]])) };
+  return { meta, roads, streets, lanes, heights: H, buildings, trees: new Int16Array(t), fences: new Int16Array(f), shrubs: new Int16Array(sh), models, surfaces, ground, cover, lines, street, dir, roofs, map, leaves: Object.fromEntries(kinds.map((k, i) => [k, leaves[i]])), bark: Object.fromEntries(barks.map((k, i) => [k, bark[i]])) };
 }
 
 /** Small seeded random generator, so the same car is parked in the same place every time. */

@@ -133,5 +133,5 @@ export function buildRoads(data: WorldData, edge: (x: number, z: number) => numb
     const step = Math.floor(t); if (step === shown || !n) return; shown = step;
     R.lights.forEach(([, , yaw], i) => { const b = state(yaw, step); for (let k = 0; k < 3; k++) lens.setColorAt(i * 3 + k, (b >> k & 1 ? on : off)[k]); }); lens.instanceColor!.needsUpdate = true;
   }
-  update(0); return { group, obstacles, update, state };
+  update(0); return { group, obstacles, update, /** the same for light number `i` */ light: (i: number, t: number) => state(R.lights[i][2], Math.floor(t)) };
 }

@@ -1,8 +1,9 @@
 import * as THREE from 'three';
 import { SunLight } from 'three/addons/lights/SunLight.js';
+import { Traffic, type Amount, type Ego } from './traffic';
 import { CAR } from './vehicle';
 import { buildBuildings } from './world/buildings';
-import { loadWorld } from './world/data';
+import { deckAt, heightAt, loadWorld, rng } from './world/data';
 import { Physics } from './world/physics';
 import { Q } from './world/quality';
 import { hookShadows } from './world/render';
@@ -33,15 +34,21 @@ export async function buildScene(renderer: THREE.WebGLRenderer, say: (part: numb
   const { width, height, length } = CAR.size;
   const physics = await Physics.create(city.collide, [roads, street, trees, fences, beds, stadium].flatMap((p) => p.obstacles), new THREE.Vector3(width / 2, (height - .35) / 2, length / 2));
 
+  const traffic = new Traffic({ net: data.lanes, models: street.models, height: (x, z, bridge) => (bridge ? deckAt(x, z) : undefined) ?? heightAt(x, z), light: roads.light, random: rng });
+
   let clock = 0;
   return {
-    scene, data, physics, street: look.name, edge: look.edge,
+    scene, data, physics, traffic, street: look.name, edge: look.edge,
     /** Call after everything that is visible has been added to the scene. */
     finish: () => hookShadows(scene, sun),
+    /** The same beginning every time: the traffic lights and the other cars start again, with room around the car under test. */
+    restart(ego: Ego, amount: Amount) { clock = traffic.reset(ego, amount); },
+    /** Lets the other cars drive. */
+    drive(dt: number, ego: Ego) { traffic.step(dt, clock, ego); },
     /** Lets time pass for traffic lights, clouds and leaves, and brings in the detail around a point. */
     update(dt: number, at: THREE.Vector3, yaw: number) {
       clock += dt; tickPlants(clock); roads.update(clock); sky.update(dt, at);
-      terrain.update(at); street.update(at); trees.update(at, yaw); shrubs.update(at); fences.update(at); city.update(at); grass.update(at);
+      terrain.update(at); street.update(at, traffic.cars); trees.update(at, yaw); shrubs.update(at); fences.update(at); city.update(at); grass.update(at);
     },
   };
 }

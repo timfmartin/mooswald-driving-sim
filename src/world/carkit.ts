@@ -16,7 +16,8 @@ export const COMMON = [0xe9e9e6, 0x14161a, 0x6f757b, 0x33383d, 0x1d3661, 0x8f1d1
 /** Numbers that are never issued: there is no district XX and no plate starts with a zero. */
 const LETTERS = ['SI 079', 'MU 011', 'LA 004', 'TO 085', 'RX 031', 'AK 012', 'JR 066', 'PS 041', 'EV 009', 'UB 027', 'KL 030', 'WG 014', 'BS 077', 'DZ 062', 'RT 058', 'GN 022'];
 /** Kinds of parts. The body itself is 0, its underside .4. */
-const UNDER = 9, K = { Matt: 1, Metal: 2, Paint: 3, Chrome: 4, Lens: 5, Plate: 7 };
+const UNDER = 9, K = { Matt: 1, Metal: 2, Paint: 3, Chrome: 4, Lens: 5, Plate: 7, Tyre: 10, Rim: 11 };
+// Attribute `live` of each car: turn of the wheels, angle of the front wheels, lamps that are lit (LIT in src/traffic.ts), number of the plate.
 
 const bytes = (s: string) => { const b = atob(s), a = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) a[i] = b.charCodeAt(i); return new Response(new Blob([a]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer(); };
 function geometry(pos: Float32Array, nor: Float32Array, col: Float32Array, part: Float32Array, uv: Float32Array, idx: number[] | Uint32Array) {
@@ -50,7 +51,8 @@ function decals() {
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; t.flipY = false; return t;
 }
 
-const COMMON_GLSL = `varying vec2 vU; varying vec3 vL, vPaint; varying float vPart, vFlank; uniform sampler2D uSheet, uDecal; uniform vec4 uWheel; uniform vec3 uHalf, uTrim; float gHard; vec3 gSurf;
+const COMMON_GLSL = `varying vec2 vU; varying vec3 vL, vPaint; varying float vPart, vFlank, vLit; uniform sampler2D uSheet, uDecal; uniform vec4 uWheel; uniform vec3 uHalf, uTrim; float gHard; vec3 gSurf, gGlow;
+  bool lit(float bit) { return mod(floor(vLit / bit + .01), 2.) > .5; }
   vec3 dent(vec3 p, vec3 n, vec2 dh, float f) { vec3 sx = dFdx(p), sy = dFdy(p), r1 = cross(sy, n), r2 = cross(n, sx); float det = dot(sx, r1) * f; vec3 g = sign(det) * (dh.x * r1 + dh.y * r2); return normalize(abs(det) * n - g); }
   vec2 gDent;`;
 function material(sheet: THREE.Texture, decal: THREE.Texture, f: CarFile, pass: 'solid' | 'glass' | 'all') {
@@ -58,10 +60,12 @@ function material(sheet: THREE.Texture, decal: THREE.Texture, f: CarFile, pass: 
   m.defines = { ...m.defines, [`PASS_${pass.toUpperCase()}`]: 1 };
   m.onBeforeCompile = (s) => {
     Object.assign(s.uniforms, { uSheet: { value: sheet }, uDecal: { value: decal }, uWheel: { value: new THREE.Vector4(z(f.axles[0]), z(f.axles[1]), f.r, f.r + .045) }, uHalf: { value: new THREE.Vector3(f.track, f.belt, f.dim[0] / 2) }, uTrim: { value: new THREE.Color(f.trimcol ?? 0x222426) } });
-    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute vec3 paint; attribute float part; varying vec2 vU; varying vec3 vL, vPaint; varying float vPart, vFlank;').replace('#include <begin_vertex>', `#include <begin_vertex>\nvL = position; vPaint = paint; vPart = part > 8.5 ? .4 : part; vU = uv; vFlank = abs(normal.x);
-      if (part > 6.5 && part < 7.5) { float pick = 0.;\n#ifdef USE_INSTANCING\npick = floor(fract(instanceMatrix[3].x * .3713 + instanceMatrix[3].z * .7177) * 16.);\n#endif\nvU += vec2(mod(pick, 4.) * .25, floor(pick / 4.) * .109375); }`);
+    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute vec3 paint; attribute vec4 live; attribute float part; varying vec2 vU; varying vec3 vL, vPaint; varying float vPart, vFlank, vLit; uniform vec4 uWheel; uniform vec3 uHalf;\nvec3 roll(vec3 p, vec3 o, bool ahead) { float s = sin(live.x), c = cos(live.x); p -= o; p = vec3(p.x, p.y * c - p.z * s, p.y * s + p.z * c); if (ahead) { s = sin(live.y); c = cos(live.y); p = vec3(p.x * c + p.z * s, p.y, p.z * c - p.x * s); } return p + o; }')
+      .replace('#include <beginnormal_vertex>', '#include <beginnormal_vertex>\nbool wheel = part > 9.5, ahead = position.z > 0.; vec3 hub = vec3(sign(position.x) * (uHalf.x - .118), uWheel.z, ahead ? uWheel.x : uWheel.y); if (wheel) objectNormal = roll(objectNormal, vec3(0.), ahead);')
+      .replace('#include <begin_vertex>', `#include <begin_vertex>\nif (wheel) transformed = roll(transformed, hub, ahead);\nvL = position; vPaint = paint; vPart = wheel ? part - 9. : part > 8.5 ? .4 : part; vU = uv; vFlank = abs(normal.x); vLit = live.z;
+      if (part > 6.5 && part < 7.5) vU += vec2(mod(live.w, 4.) * .25, floor(live.w / 4.) * .109375);`);
     s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\n${COMMON_GLSL}`).replace('#include <color_fragment>', `#include <color_fragment>
-      gHard = 1.; gDent = vec2(0.); gSurf = vec3(.75, 0., 0.); // roughness, metalness, clear coat
+      gHard = 1.; gDent = vec2(0.); gGlow = vec3(0.); gSurf = vec3(.75, 0., 0.); // roughness, metalness, clear coat
       if (vPart < .5) {
         #ifdef PASS_GLASS
           if (vPart > .2) discard;
@@ -69,11 +73,14 @@ function material(sheet: THREE.Texture, decal: THREE.Texture, f: CarFile, pass: 
         float dw = min(distance(vL.zy, uWheel.xz), distance(vL.zy, uWheel.yz)); if (dw < uWheel.w && abs(vL.x) > uHalf.x - .32 && (vFlank > .55 || vL.y < uWheel.z + .03)) discard; // also the underside beside the wheel
         vec4 q = texture2D(uSheet, vU); vec3 e = (q.rba - .5) * .08; float gap = max(0., q.g * .03 - .0012), px = max(fwidth(vU.x), fwidth(vU.y)) * float(textureSize(uSheet, 0).x) / 225.; px = clamp(px, .0002, .02);
         bool lamp = e.y > 0. && e.z <= 0., hole = e.y > 0. && e.z > 0.; float front = step(0., vL.z);
+        #ifndef PASS_SOLID
+          if (lamp && vLit > .5) { float in_ = smoothstep(0., .02, e.y); if (abs(vL.x) > uHalf.x - .12 && lit(vL.x > 0. ? 2. : 4.)) gGlow = vec3(2.6, .75, .01) * in_; else if (front < .5 && lit(1.)) gGlow = vec3(2.3, .02, .02) * in_; else if (front > .5 && lit(8.)) gGlow = vec3(.75, .78, .8) * smoothstep(.02, .04, e.y); }
+        #endif
         #ifdef PASS_SOLID
           if (e.x > 0. || e.y > 0.) discard; if (!gl_FrontFacing) { diffuseColor.rgb = vec3(.02); } else {
         #endif
         #ifdef PASS_GLASS
-          if (e.x <= 0. && !lamp) discard; gSurf = vec3(.03, 0., 0.); diffuseColor.rgb = lamp ? mix(vec3(.16, .002, .004), vec3(.02), front) : vec3(.02, .03, .032); diffuseColor.a = lamp ? mix(.32, .06, front) : .46;
+          if (e.x <= 0. && !lamp) discard; gSurf = vec3(.03, 0., 0.); diffuseColor.rgb = lamp ? mix(vec3(.16, .002, .004), vec3(.02), front) : vec3(.02, .03, .032); diffuseColor.a = lamp ? max(mix(.32, .06, front), .9 * min(1., gGlow.r)) : .46;
         #else
           float trim = smoothstep(-px, px, e.z), seal = smoothstep(-.014 - px, -.014 + px, e.x), under = step(.2, vPart);
           diffuseColor.rgb = vPaint; gSurf = vec3(.34, .22, 1.);
@@ -101,9 +108,9 @@ function material(sheet: THREE.Texture, decal: THREE.Texture, f: CarFile, pass: 
       }`)
       .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nif (vPart < .5) normal = dent(-vViewPosition, normal, gDent, faceDirection);')
       .replace('#include <clearcoat_normal_fragment_begin>', 'vec3 clearcoatNormal = vPart < .5 ? normal : nonPerturbedNormal;')
-      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = gSurf.x;').replace('#include <metalnessmap_fragment>', 'float metalnessFactor = gSurf.y;')
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += gGlow;').replace('#include <roughnessmap_fragment>', 'float roughnessFactor = gSurf.x;').replace('#include <metalnessmap_fragment>', 'float metalnessFactor = gSurf.y;')
       .replace('#include <lights_physical_fragment>', '#include <lights_physical_fragment>\nmaterial.specularColor *= gHard; material.specularColorBlended *= gHard;\n#ifdef USE_CLEARCOAT\nmaterial.clearcoat *= gSurf.z;\n#endif');
-  }; m.customProgramCacheKey = () => `car3-${pass}`; return m;
+  }; m.customProgramCacheKey = () => `car4-${pass}`; return m;
 }
 
 /** Seats, dashboard and steering wheel. */
@@ -125,7 +132,7 @@ function liners(f: CarFile, detail: number) {
 }
 function wheels(f: CarFile, detail: number) {
   const out: THREE.BufferGeometry[] = detail > .2 ? [liners(f, detail)] : [], [ty, me] = wheelGeometry(f.r, .21, detail, f.rim), L = f.dim[0];
-  f.axles.forEach((s, i) => { for (const k of [-1, 1]) { const m = new THREE.Matrix4().makeRotationY(k > 0 ? 0 : Math.PI).setPosition(k * ((i ? f.trackr : f.track) - .118), f.r, L / 2 - s); out.push(plain(ty.clone().applyMatrix4(m), K.Matt), plain(me.clone().applyMatrix4(m), K.Metal)); } }); return out;
+  f.axles.forEach((s, i) => { for (const k of [-1, 1]) { const m = new THREE.Matrix4().makeRotationY(k > 0 ? 0 : Math.PI).setPosition(k * ((i ? f.trackr : f.track) - .118), f.r, L / 2 - s); out.push(plain(ty.clone().applyMatrix4(m), K.Tyre), plain(me.clone().applyMatrix4(m), K.Rim)); } }); return out;
 }
 
 /** Loads the distance picture: colour channels on top, the fourth channel as grey below. */

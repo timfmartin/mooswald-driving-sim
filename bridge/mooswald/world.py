@@ -62,7 +62,7 @@ def nv12_camerad(base):
 
 class MooswaldWorld(World):
   def __init__(self, queue, dual_camera: bool, page: Path, start: str, port: int = 0, graphics: str = 'High', browser: str | None = None,
-               browser_args: list[str] | None = None, wanted=lambda: True, actuators=None):
+               browser_args: list[str] | None = None, wanted=lambda: True, actuators=None, traffic: str = 'normal'):
     super().__init__(dual_camera)
     assert (W, H) == (WIDTH, HEIGHT), 'openpilot changed the size of its simulated cameras'
     blank = np.zeros((H * 3 // 2, W), np.uint8)
@@ -73,7 +73,7 @@ class MooswaldWorld(World):
     self._order, self._pedals, self._wheel, self._reset, self._quiet = STANDING, (0.0, 0.0, 0.0), (0.0, 0.0), False, 0.0
     self._gas = (0.0, 0.0)  # the driver's gas pedal while openpilot drives, and until when it counts
     self._told, self._frames = 0.0, 0
-    self.link = Link(page, dual_camera, start, self._on_frame, self._get_order, port, graphics)
+    self.link = Link(page, dual_camera, start, self._on_frame, self._get_order, port, graphics, traffic=traffic)
     print(f'Building the district, this can take a minute: {self.link.url}')
     self.browser = Browser(self.link.url, browser, browser_args) if browser != 'none' else None
     begin = time.monotonic()

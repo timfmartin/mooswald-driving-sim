@@ -4,6 +4,7 @@ Small stand-ins take the place of the openpilot modules that mooswald.world need
 """
 import json
 import multiprocessing
+import subprocess
 import sys
 import tempfile
 import threading
@@ -142,7 +143,7 @@ class Exchange(unittest.TestCase):
     worker = threading.Thread(target=lambda: made.update(world=world.MooswaldWorld(queue, wide, self.page, 'padua', browser='none', **options)))
     links = []
     real = world.Link
-    world.Link = lambda *a: links.append(real(*a)) or links[0]
+    world.Link = lambda *a, **k: links.append(real(*a, **k)) or links[0]
     worker.start()
     while not links:
       time.sleep(.01)
@@ -161,6 +162,11 @@ class Exchange(unittest.TestCase):
     self.assertEqual((first['steer'], first['throttle'], first['engaged'], first['coast'], first['dt']), (0, 0, False, True, .05))
     post(w.link, body(CAR, 30, 40))
     self.assertEqual((int(w.road_image[0, 0]), int(w.wide_road_image[0, 0])), (30, 40))
+
+  def test_settings_for_the_page(self):
+    w, _, _ = self.start(wide=False, traffic='dense')
+    with urllib.request.urlopen(w.link.url.split('?')[0].rstrip('/') + '/link/config') as answer:
+      self.assertEqual(json.loads(answer.read()), {'wide': False, 'start': 'padua', 'traffic': 'dense'})
 
   def test_pace(self):
     w, _, _ = self.start(wide=False)
@@ -267,8 +273,26 @@ class Exchange(unittest.TestCase):
     np.testing.assert_array_equal(data[STRIDE * Y_HEIGHT:][:STRIDE * HEIGHT // 2].reshape(-1, STRIDE)[:, :WIDTH], picture[HEIGHT:])
 
 
-if __name__ == '__main__':
-  unittest.main()
+class OnnxProgram(unittest.TestCase):
+  def test_ends_with_the_bridge(self):
+    """Also when the bridge is killed, so that nothing could tell the model program to stop."""
+    child = "import os, sys, time; from mooswald.modeld_onnx import end_with; end_with(int(sys.argv[1])); print(os.getpid(), flush=True); time.sleep(60)"
+    parent = f"import os, subprocess, sys, time; subprocess.Popen([sys.executable, '-c', {child!r}, str(os.getpid())], start_new_session=True); time.sleep(60)"
+    with subprocess.Popen([sys.executable, '-c', parent], cwd=Path(__file__).resolve().parent.parent, stdout=subprocess.PIPE, text=True) as bridge:
+      pid = int(bridge.stdout.readline())
+      self.assertTrue(alive(pid))
+      bridge.kill()
+      end = time.monotonic() + 5
+      while alive(pid) and time.monotonic() < end:
+        time.sleep(.02)
+      self.assertFalse(alive(pid))
+
+
+def alive(pid: int) -> bool:
+  try:
+    return Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[0] != 'Z'
+  except OSError:
+    return False
 
 
 class OnnxWarp(unittest.TestCase):
@@ -302,3 +326,7 @@ class OnnxWarp(unittest.TestCase):
     frame = np.arange(8 * 12, dtype=np.uint8)
     out = Warp(8, 8, 8, 8, model_w=4, model_h=4)(frame, np.zeros((3, 3), np.float32))  # what modeld sends until it is calibrated
     self.assertEqual(out.shape, (6, 2, 2))
+
+
+if __name__ == '__main__':
+  unittest.main()

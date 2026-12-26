@@ -14,26 +14,28 @@ PAGE = Path(__file__).resolve().parent.parent / 'dist'
 MODELD_ONNX = Path(__file__).resolve().parent / 'mooswald' / 'modeld_onnx.py'
 
 
-def running(name: str) -> bool:
-  """Whether a process with this command line is running, as openpilot's manager names its processes."""
+def running(wanted) -> int | None:
+  """Number of the first process whose command line, a list of words, is `wanted`."""
   for cmdline in Path('/proc').glob('[0-9]*/cmdline'):
     try:
-      if cmdline.read_bytes().replace(b'\0', b' ').strip().decode(errors='replace') == name:
-        return True
+      if wanted(cmdline.read_bytes().decode(errors='replace').strip('\0').split('\0')):
+        return int(cmdline.parent.name)
     except OSError:
       pass
-  return False
+  return None
 
 
 def start_modeld(model: str | None, threads: int) -> subprocess.Popen:
   """openpilot's modeld with onnxruntime, see mooswald/modeld_onnx.py."""
-  if running('openpilot.selfdrive.modeld.modeld'):
+  if running(lambda words: ' '.join(words).strip() == 'openpilot.selfdrive.modeld.modeld'):  # as openpilot's manager names it
     sys.exit("openpilot's own modeld is running. For --onnx start openpilot with BLOCK=modeld, see the README.")
+  if left := running(lambda words: any(w.endswith('mooswald/modeld_onnx.py') for w in words[1:3])):
+    sys.exit(f'The driving model of an earlier start is still running. Stop it with: kill {left}')
   try:
     import onnxruntime  # noqa: F401
   except ImportError:
     sys.exit("--onnx needs onnxruntime in openpilot's Python environment: uv pip install onnxruntime")
-  command = [sys.executable, str(MODELD_ONNX), '--threads', str(threads)] + (['--model', model] if model else [])
+  command = [sys.executable, str(MODELD_ONNX), '--parent', str(os.getpid()), '--threads', str(threads)] + (['--model', model] if model else [])
   return subprocess.Popen(command, start_new_session=True)
 
 
@@ -49,6 +51,7 @@ def main():
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument('--openpilot', help='folder of the openpilot checkout (default: this folder, $OPENPILOT_DIR or ~/openpilot)')
   parser.add_argument('--start', default='elsaesser', help='starting place, an id from src/starts.ts (default: %(default)s)')
+  parser.add_argument('--traffic', choices=('none', 'light', 'normal', 'dense'), default='normal', help='other cars on the main roads (default: %(default)s)')
   parser.add_argument('--no_wide', action='store_true', help='leave out the wide camera, to save half of the drawing')
   parser.add_argument('--graphics', choices=('High', 'Medium', 'Low'), default='High')
   parser.add_argument('--joystick', action='store_true', help="read a steering wheel instead of the keyboard, with openpilot's own reader")
@@ -69,7 +72,8 @@ def main():
 
   modeld = start_modeld(args.onnx or None, args.onnx_threads) if args.onnx is not None else None
   queue: Queue = Queue()
-  bridge = MooswaldBridge(not args.no_wide, page=PAGE, start=args.start, graphics=args.graphics, port=args.port, browser=args.browser, browser_args=args.browser_arg)
+  bridge = MooswaldBridge(not args.no_wide, page=PAGE, start=args.start, traffic=args.traffic, graphics=args.graphics, port=args.port, browser=args.browser,
+                          browser_args=args.browser_arg)
   terminal = termios.tcgetattr(sys.stdin) if sys.stdin.isatty() else None
   process = bridge.run(queue)
 
@@ -82,6 +86,13 @@ def main():
       termios.tcsetattr(sys.stdin, termios.TCSADRAIN, terminal)
     os._exit(process.exitcode or 0)
   threading.Thread(target=finish, daemon=True).start()
+
+  def watch_modeld():
+    code = modeld.wait()
+    if process.is_alive():
+      print(f'The driving model has stopped (exit code {code}), openpilot cannot drive any more. Its message is further up; quit with q and start again.')
+  if modeld is not None:
+    threading.Thread(target=watch_modeld, daemon=True).start()
   signal.signal(signal.SIGTERM, lambda *_: process.terminate())
   if args.joystick:
     from openpilot.tools.sim.lib.manual_ctrl import wheel_poll_thread as poll

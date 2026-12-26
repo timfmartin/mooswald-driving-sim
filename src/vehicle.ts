@@ -39,6 +39,15 @@ export const CAR = {
 };
 const RAD = Math.PI / 180;
 
+/** Another car, seen from above. */
+export interface Box { x: number; y: number; z: number; yaw: number; v: number; model: { L: number; W: number } }
+/** True when two boxes on the ground overlap: there is no line along one of their sides that separates them. */
+function touch(a: Box, b: Box) {
+  const dx = b.x - a.x, dz = b.z - a.z, turn = b.yaw - a.yaw, c = Math.abs(Math.cos(turn)), s = Math.abs(Math.sin(turn)), A = [a.model.L / 2, a.model.W / 2], B = [b.model.L / 2, b.model.W / 2];
+  const apart = (yaw: number, [l, w]: number[], [m, n]: number[]) => { const S = Math.sin(yaw), C = Math.cos(yaw); return Math.abs(dx * S + dz * C) > l + m * c + n * s || Math.abs(dx * C - dz * S) > w + m * s + n * c; };
+  return Math.abs(a.y - b.y) < 2.5 && !apart(a.yaw, A, B) && !apart(b.yaw, B, A);
+}
+
 export class Vehicle {
   readonly pos = new THREE.Vector3();
   /** Heading: the car points to (sin yaw, cos yaw) in (x, z). Grows when turning left. */
@@ -62,7 +71,8 @@ export class Vehicle {
   /** Speed lost in the last collision step in m/s, 0 when nothing was hit. */
   hit = 0;
 
-  constructor(private physics: Physics) {}
+  /** `others`: the moving cars. */
+  constructor(private physics: Physics, private others: () => readonly Box[] = () => []) {}
 
   place(x: number, z: number, yaw: number, y = 0) {
     this.pos.set(x, surfaceAt(x, z, y), z);
@@ -77,7 +87,7 @@ export class Vehicle {
   }
 
   step(dt: number, c: Controls) {
-    const n = Math.max(1, Math.round(dt / .01)), h = dt / n, p = this.pos, was = { x: p.x, y: p.y, z: p.z, pitch: this.pitch, roll: this.roll, speed: this.speed };
+    const n = Math.max(1, Math.round(dt / .01)), h = dt / n, p = this.pos, was = { x: p.x, y: p.y, z: p.z, pitch: this.pitch, roll: this.roll, speed: this.speed, yaw: this.yaw };
     const target = THREE.MathUtils.clamp(c.steer, -CAR.maxSteer, CAR.maxSteer);
     let yaw = this.yaw, x = p.x - Math.sin(yaw) * CAR.rear, z = p.z - Math.cos(yaw) * CAR.rear; // the rear axle rolls straight ahead
     for (let i = 0; i < n; i++) {
@@ -100,9 +110,13 @@ export class Vehicle {
     }
     const dx = x + Math.sin(yaw) * CAR.rear - p.x, dz = z + Math.cos(yaw) * CAR.rear - p.z, planned = Math.hypot(dx, dz);
     this.yaw = this.physics.drive(p, this.yaw, yaw, dx, dz);
+    const model = { L: CAR.size.length, W: CAR.size.width }, near = this.others().filter((o) => Math.abs(o.x - p.x) + Math.abs(o.z - p.z) < 12), now: Box = { x: p.x, y: p.y, z: p.z, yaw: this.yaw, v: this.speed, model }, before: Box = { ...now, x: was.x, z: was.z, yaw: was.yaw };
+    const away = (a: Box, o: Box) => Math.hypot(a.x - o.x, a.z - o.z), other = near.find((o) => touch(now, o) && !(touch(before, o) && away(now, o) > away(before, o)));
+    if (other) { p.set(was.x, was.y, was.z); this.yaw = was.yaw; } // it stays where it was; driving apart is allowed
     const real = Math.hypot(p.x - was.x, p.z - was.z);
     this.hit = 0;
-    if (planned > .005 && real < planned * .9) { // something is in the way
+    if (other) { const along = other.v * Math.cos(other.yaw - this.yaw); this.hit = Math.max(.6, Math.abs(this.speed - along)); this.speed = this.speed > 0 ? Math.max(0, Math.min(this.speed, along * .9)) : 0; this.accel = 0; }
+    else if (planned > .005 && real < planned * .9) { // something is in the way
       const kept = ((p.x - was.x) * dx + (p.z - was.z) * dz) / planned / planned;
       this.hit = Math.abs(this.speed) * (1 - Math.max(0, kept)); this.speed *= Math.max(0, kept); this.accel = 0;
     }

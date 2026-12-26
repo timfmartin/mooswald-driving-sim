@@ -13,9 +13,11 @@ Start openpilot with BLOCK=modeld, then this inside openpilot's Python environme
 """
 import argparse
 import base64
+import ctypes
 import io
 import os
 import pickle
+import signal
 import sys
 from pathlib import Path
 
@@ -131,11 +133,22 @@ class OnnxModelState:
     pass
 
 
+def end_with(parent: int):
+  """Has Linux stop this program as soon as the bridge that started it is gone, however that ended: q, a closed terminal, a crash."""
+  PR_SET_PDEATHSIG = 1
+  ctypes.CDLL(None).prctl(PR_SET_PDEATHSIG, signal.SIGKILL)
+  if os.getppid() != parent:  # it ended before the line above
+    sys.exit()
+
+
 def main():
   parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
   parser.add_argument('--model', help="ONNX file of the same kind (default: openpilot's own driving_supercombo.onnx)")
   parser.add_argument('--threads', type=int, default=4, help='processor cores for the model (default: %(default)s)')
+  parser.add_argument('--parent', type=int, help=argparse.SUPPRESS)  # process number of the bridge
   args = parser.parse_args()
+  if args.parent:
+    end_with(args.parent)
 
   from openpilot.selfdrive.modeld import modeld
   modeld.ModelState = lambda cam_w, cam_h, chestnut: OnnxModelState(cam_w, cam_h, path=args.model, threads=args.threads)

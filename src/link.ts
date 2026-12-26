@@ -7,7 +7,7 @@ export interface Order extends Controls {
   engaged: boolean;
   reset: boolean;
 }
-export interface Config { wide: boolean; start: string }
+export interface Config { wide: boolean; start: string; traffic: string }
 
 /** The answer from the bridge, or undefined while it cannot be reached. */
 async function ask<T>(url: string, body?: Uint8Array<ArrayBuffer>): Promise<T | undefined> {

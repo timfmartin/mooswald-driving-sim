@@ -13,7 +13,7 @@ Needs Node.js 22 or newer.
     npm install
     npm run dev
 
-Open the address it prints. W A S D drive, Space brakes hard, C changes the camera, R goes back to the start. The start screen also sets how much traffic there is.
+Open the address it prints. W A S D drive, Space brakes hard, C changes the camera, R goes back to the start. The start screen also sets how much traffic there is. 4, 5 and 6 start [test situations](#test-situations).
 
 ## Let openpilot drive
 
@@ -59,12 +59,13 @@ For openpilot's own modeld leave out both `BLOCK=modeld` and `--onnx`.
 | 3 | cancel |
 | W A S D | drive yourself; S also ends openpilot's control |
 | Z, X | indicator left, right |
+| 4, 5, 6 | [test situations](#test-situations) (window only) |
 | C | show the other camera (window only) |
 | R | back to the start |
 | I | ignition |
 | Q | quit (terminal only; closing the window works too) |
 
-All other keys work in the window and in the terminal.
+Where nothing else is said, the keys work in the window and in the terminal.
 
 Useful options: `--start padua` (all places are in `src/starts.ts`), `--traffic none` (or `light`, `normal`, `dense`), `--graphics Medium`, `--no_wide` for one camera instead of two, `--onnx other.onnx` for another driving model of the same kind, `--onnx_threads`, `--openpilot <folder>` if it is not in `~/openpilot`. `--help` lists the rest.
 
@@ -89,6 +90,23 @@ Other cars drive on the main roads, in the lanes measured from the aerial photo:
 
 R and every new start begin with the same cars in the same places, so a test can be repeated. How the traffic goes on from there also depends on what your car does. Hitting a car stops yours and is reported as a collision.
 
+## Test situations
+
+| Key | What happens |
+|---|---|
+| 4 | The car ahead brakes hard until it stands. If there is none, a new one drives ahead for a few seconds first. |
+| 5 | A car overtakes and pulls in just in front of you. |
+| 6 | A car with hazard lights stands in your lane. |
+
+Each one waits for a suitable moment: at least 20 km/h, a main road, no junction or traffic light in the way. If none comes within 40 seconds it gives up and says why. The same key again calls it off while it waits. Cutting in needs a second lane, or an empty one on the other side of the road, so it works best on Paduaallee and Granadaallee. All three also work with `--traffic none`.
+
+The window and the terminal show how it went:
+
+    Car ahead brakes hard: no contact, closest 3.8 m (braked with up to 3.4 m/s²)
+    Car stands in the lane: COLLISION at 45 km/h (braked with up to 0.0 m/s²)
+
+The car ahead brakes with 5 m/s², above 65 km/h with 4. From openpilot's normal distance that can just be managed with the 3.5 m/s² openpilot brakes with at most.
+
 ## How it works
 
     page: car, scene, two dashcams  --- pictures (NV12) and car state -->  bridge (Python)  -->  openpilot
@@ -102,7 +120,7 @@ R and every new start begin with the same cars in the same places, so a test can
 
 | Folder | |
 |---|---|
-| `src/` | the page: `vehicle.ts` car, `cameras.ts` dashcams, `traffic.ts` the other cars, `link.ts` connection to the bridge, `world/` the district |
+| `src/` | the page: `vehicle.ts` car, `cameras.ts` dashcams, `traffic.ts` the other cars, `situations.ts` test situations, `link.ts` connection to the bridge, `world/` the district |
 | `bridge/` | connection to openpilot |
 | `public/` | the finished district and textures |
 | `pipeline/` | makes the district from open data |

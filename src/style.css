@@ -22,6 +22,7 @@ dd { margin: 0; color: #b9c6ce; }
 #hud b { font-size: 2.2rem; line-height: 1; font-weight: 700; }
 #hud div:empty { display: none; }
 #note { color: #ffce1f; }
+#test { max-width: 300px; }
 #pace { color: #9fb0ba; font-size: .85rem; }
 #hud.slow #pace { color: #ff8a6b; }
 footer { position: fixed; right: 0; bottom: 0; max-width: 100%; padding: 3px 8px; background: #0e161cb3; color: #c9d3d9; font-size: .72rem; }

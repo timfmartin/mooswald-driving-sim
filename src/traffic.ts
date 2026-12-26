@@ -13,7 +13,7 @@ export interface Net {
 /** What the simulation has to know about a model of car. Lengths in metres; the axles count from the middle, `share` is how common it is. */
 export interface Model { L: number; W: number; wheel: number; front: number; rear: number; share: number; colours: number }
 /** The car under test. */
-export interface Ego { x: number; y: number; z: number; yaw: number; speed: number; width: number; length: number }
+export interface Ego { x: number; y: number; z: number; yaw: number; speed: number; width: number; length: number; /** speed lost in a collision just now, and acceleration, in m/s and m/s^2 */ hit?: number; accel?: number }
 export interface Options { net: Net; models: Model[]; height: (x: number, z: number, bridge: boolean) => number; /** bits as in roads.ts: 1 red, 2 yellow, 4 green */ light: (i: number, t: number) => number; random: (seed: number) => () => number }
 
 /** Metres of lane for each car. */
@@ -30,10 +30,10 @@ const LINE = .7;        // metres kept before stop lines and crossings
 const WARM = 30;        // seconds the traffic runs before anyone sees it
 const STEP = .1;        // longest step in seconds
 
-class Piece {
+export class Piece {
   readonly x: Float64Array; readonly z: Float64Array; readonly y: Float64Array; readonly s: Float64Array; /** speed that is right at each point, in m/s */ readonly cap: Float64Array;
   readonly n: number; readonly len: number; readonly rank: number; readonly stops: [number, number][]; /** change of heading in radians, left is positive */ readonly turn: number;
-  next: Piece[] = []; first = true; sides: Side[] = []; /** pieces that begin at the same point, and how far they stay together */ beside: [Piece, number][] = []; on: Spot[] = [];
+  next: Piece[] = []; before: Piece[] = []; first = true; sides: Side[] = []; /** pieces that begin at the same point, and how far they stay together */ beside: [Piece, number][] = []; on: Spot[] = [];
   constructor(readonly id: number, raw: Net['pieces'][number], height: Options['height']) {
     const n = this.n = raw.p.length / 2; this.rank = raw.rank; this.stops = raw.stops;
     [this.x, this.z, this.y, this.s, this.cap] = [0, 0, 0, 0, 0].map(() => new Float64Array(n)); const { x, z, y, s, cap } = this;
@@ -57,13 +57,25 @@ interface Driver { id: number; v: number; L: number }
 /** A car that is in a crossing or will be soon. `in` and `out`: metres until its front arrives and its tail has left; `a` and `b`: the same in seconds. */
 interface Visit { car: Driver; side: Side; in: number; out: number; a: number; b: number; rank: number; /** cannot stop any more */ firm: boolean; /** stands, and something else keeps it there */ stuck: boolean }
 
+/** Lanes one after the other, and where they begin in metres driven. */
+export type Route = { p: Piece; at: number }[];
+
 export class Car implements Driver {
   x = 0; y = 0; z = 0; yaw = 0; /** nose down is positive */ tilt = 0; /** turn of the wheels in radians */ spin = 0; /** angle of the front wheels, left is positive */ steer = 0;
   brake = false; /** what is lit, see LIT */ lights = 0; v = 0; a = 0;
   /** Metres driven, counted at the front bumper. */
   s = 0;
   /** Lanes under and ahead of the car, and where they begin in metres driven. */
-  route: { p: Piece; at: number }[] = [];
+  route: Route = [];
+  // for the test situations, see situations.ts
+  /** Acceleration that replaces the driver's own decision. */
+  force?: number;
+  /** Speed the driver does not go beyond. */
+  top = Infinity;
+  /** Metres to the left of its lane, and how much that changes per metre driven. */
+  off = 0; slant = 0;
+  /** Indicator that is on for another reason than a turn: 1 left, -1 right, 2 both. */
+  signal = 0;
   visits: Visit[] = []; wait = 0; stuck = false; /** traffic light passed last, and where */ light = -1; lit = 0;
   constructor(readonly id: number, /** number of the model */ readonly k: number, readonly c: number, readonly plate: number, readonly model: Model, readonly pace: number, readonly gap: number, readonly pull: number) {}
   get L() { return this.model.L; }
@@ -95,7 +107,7 @@ export class Traffic {
   private amount: Amount = 'none';
   constructor(private o: Options) {
     const P = this.pieces = o.net.pieces.map((raw, i) => new Piece(i, raw, o.height));
-    o.net.pieces.forEach((raw, i) => { P[i].next = raw.next.map((n) => { P[n].first = false; return P[n]; }); });
+    o.net.pieces.forEach((raw, i) => { P[i].next = raw.next.map((n) => { P[n].first = false; P[n].before.push(P[i]); return P[n]; }); });
     this.sources = P.filter((p) => p.first && p.len > 20); this.share = o.models.reduce((t, m) => t + m.share, 0);
     for (const p of P) for (const a of p.next) for (const b of p.next) if (a !== b && !a.beside.some(([q]) => q === b)) a.beside.push([b, together(a, b)]);
     for (const [a, b, c, d, e, f] of o.net.crossings) {
@@ -122,16 +134,17 @@ export class Traffic {
     return WARM;
   }
   /** Lets `dt` seconds pass. `clock` is the time of the traffic lights at the beginning. */
-  step(dt: number, clock: number, ego?: Ego) { if (this.amount === 'none') return; const n = Math.max(1, Math.ceil(dt / STEP - 1e-6)); for (let i = 0; i < n; i++) this.advance(dt / n, clock + dt * i / n, ego); }
+  step(dt: number, clock: number, ego?: Ego) { if (this.amount === 'none' && !this.cars.length) return; const n = Math.max(1, Math.ceil(dt / STEP - 1e-6)); for (let i = 0; i < n; i++) this.advance(dt / n, clock + dt * i / n, ego); }
 
   private get target() { return Math.round(this.pieces.reduce((t, p) => t + (p.rank ? p.len : 0), 0) / TRAFFIC[this.amount]); }
   private make() {
     const r = this.random; let t = r() * this.share, k = 0; const M = this.o.models; while (k < M.length - 1 && (t -= M[k].share) > 0) k++;
     return new Car(this.count++, k, Math.floor(r() ** 1.3 * M[k].colours), Math.floor(r() * 16), M[k], .9 + r() * .15, 1.1 + r() * .6, 1.3 + r() * .6);
   }
-  private enter(c: Car, p: Piece, s: number, v: number) { c.route = [{ p, at: 0 }]; c.s = s; c.v = v; this.extend(c); c.v = Math.min(v, this.wish(c, 130)); this.pose(c, 0); this.cars.push(c); }
+  private enter(c: Car, p: Piece, s: number, v: number) { this.place(c, [{ p, at: 0 }], s, v); }
+  private place(c: Car, route: Route, s: number, v: number) { c.route = route; c.s = s; c.v = v; this.extend(c); c.v = Math.min(v, this.wish(c, 130)); this.pose(c, 0); this.cars.push(c); }
   /** The speed that is right now, with the curves and limits ahead in mind. */
-  private wish(c: Car, reach: number) { let top = Infinity; for (const { p, at } of c.route) { const d = at - c.s; if (d > reach) break; if (d + p.len >= 0) top = Math.min(top, d > 0 ? Math.sqrt(p.cap[0] ** 2 + 2 * .7 * BRAKE * d) : p.speed(-d)); } return Math.max(1.5, top * c.pace); }
+  private wish(c: Car, reach: number) { let top = Infinity; for (const { p, at } of c.route) { const d = at - c.s; if (d > reach) break; if (d + p.len >= 0) top = Math.min(top, d > 0 ? Math.sqrt(p.cap[0] ** 2 + 2 * .7 * BRAKE * d) : p.speed(-d)); } return Math.max(1.5, Math.min(top * c.pace, c.top)); }
   /** Chooses the way ahead: mostly straight on. */
   private extend(c: Car) {
     for (let e = c.route[c.route.length - 1]; e.p.next.length && e.at + e.p.len < c.s + 130; c.route.push(e)) {
@@ -142,12 +155,14 @@ export class Traffic {
   }
 
   private advance(dt: number, clock: number, ego?: Ego) {
-    this.time += dt;
+    this.time += dt; const loose = this.cars.filter((c) => Math.abs(c.off) > .3).map((c) => ({ car: c, box: { x: c.x, y: c.y, z: c.z, yaw: c.yaw, speed: c.v, width: c.model.W, length: c.L } }));
     for (const p of this.pieces) p.on.length = 0;
     for (const s of this.sides) s.visits.length = 0;
     for (const c of this.cars) for (const { p, at } of c.route) { if (at > c.s) break; if (at + p.len >= c.s - c.L) p.on.push({ car: c, tail: c.s - c.L - at, front: c.s - at }); }
     const holds = this.cars.map((c) => this.announce(c, clock)); if (ego) this.announceEgo(ego, clock);
-    this.cars.forEach((c, i) => { const want = this.decide(c, holds[i], ego, dt); c.a = clamp(want, c.a - 9 * dt, c.a + 3 * dt); if (c.a < 0 && c.v < .3 && want < 0) c.a = want; });
+    this.cars.forEach((c, i) => { let want = this.decide(c, holds[i], ego, dt); if (c.force !== undefined) { want = Math.abs(c.off) > .3 ? c.force : Math.min(want, c.force); c.brake = c.force < -.5; }
+      for (const o of loose) if (o.car !== c && c.force === undefined) { const e = this.behind(c, o.box, 30 + c.v * 5); if (e) { want = Math.min(want, Math.max(-8, follow(c, 60, e[0], e[1]))); if (want < -.7) c.brake = true; } } // one that is between two lanes
+      c.a = clamp(want, c.a - 9 * dt, c.a + 3 * dt); if (c.a < 0 && c.v < .3 && want < 0) c.a = want; });
     for (const c of this.cars) {
       const v = Math.max(0, c.v + c.a * dt), s = c.s; c.s += (c.v + v) / 2 * dt; c.v = v; for (const { p, at } of c.route) for (const [m, li] of p.stops) if (at + m >= s && at + m < c.s) { c.light = li; c.lit = at + m; } if (!v && c.a < 0) c.a = 0;
       this.extend(c); this.pose(c, dt);
@@ -252,16 +267,48 @@ export class Traffic {
     }
   }
 
+  // ---------- for the test situations ----------
+  /** The lane under the car under test, from `back` metres behind its front to `reach` metres ahead, straight on where the lane divides. `s`: its front on it. */
+  lane(e: Ego, back: number, reach: number): { route: Route; s: number } | undefined {
+    const S = Math.sin(e.yaw), C = Math.cos(e.yaw), hit = this.nearest(e.x + S * e.length / 2, e.z + C * e.length / 2, e.y, e.yaw, 1.3); if (!hit) return;
+    const straight = (n: Piece[]) => n.reduce((a, b) => Math.abs(b.turn) - b.rank * .2 < Math.abs(a.turn) - a.rank * .2 ? b : a), route: Route = [{ p: hit.p, at: 0 }], s = hit.at;
+    while (route[0].at > s - back && route[0].p.before.length) { const p = straight(route[0].p.before); route.unshift({ p, at: route[0].at - p.len }); }
+    for (let q = route[route.length - 1]; q.at + q.p.len < s + reach && q.p.next.length; q = route[route.length - 1]) route.push({ p: straight(q.p.next), at: q.at + q.p.len });
+    return { route, s };
+  }
+  /** The lane closest to a point that goes the same way as `yaw`, or the opposite way with `back`. `left`: metres from the lane to the point, to the left of `yaw`. */
+  nearest(x: number, z: number, y: number, yaw: number, within: number, back = false) {
+    let best: { p: Piece; at: number; left: number } | undefined; const S = Math.sin(yaw), C = Math.cos(yaw);
+    for (const dx of [-8, 0, 8]) for (const dz of [-8, 0, 8]) for (const [p, i] of this.grid.get(key(x + dx, z + dz)) ?? []) {
+      const ux = p.x[i + 1] - p.x[i], uz = p.z[i + 1] - p.z[i], l = Math.hypot(ux, uz), t = ((x - p.x[i]) * ux + (z - p.z[i]) * uz) / l, c = (ux * S + uz * C) / l * (back ? -1 : 1); if (t < 0 || t > l || c < .85 || Math.abs(p.y[i] - y) > 2) continue;
+      const left = ((x - p.x[i]) * uz - (z - p.z[i]) * ux) / l * (back ? -1 : 1); if (Math.abs(left) < within && (!best || Math.abs(left) < Math.abs(best.left))) best = { p, at: p.s[i] + t, left };
+    }
+    return best;
+  }
+  /** Position and heading of a route at `s`. */
+  at(route: Route, s: number) { return this.point({ route }, s); }
+  /** The next car on a route in front of `s`, and the metres to its rear. */
+  ahead(route: Route, s: number, reach: number) {
+    let car: Car | undefined, gap = reach; for (const c of this.cars) for (const { p, at } of route) for (const q of c.route) if (q.p === p) { const d = at + c.s - c.L - q.at - s; if (d + c.L > 0 && d < gap && q.at <= c.s && q.at + p.len > c.s - c.L) { gap = d; car = c; } }
+    return car && { car, gap };
+  }
+  /** Puts a new car on a route with its front at `s`. */
+  add(route: Route, s: number, v: number, off = 0) { const c = this.make(); c.off = off; this.place(c, route.map((q) => ({ ...q })), s, v); return c; }
+
   /** Puts the car on its lane: both axles are on the line. */
   private pose(c: Car, dt: number) {
-    const m = c.model, s = c.s - m.L / 2, f = this.point(c, s + m.front), r = this.point(c, s + m.rear), dx = f[0] - r[0], dz = f[2] - r[2], l = Math.hypot(dx, dz) || 1, k = -m.rear / (m.front - m.rear);
+    const m = c.model, s = c.s - m.L / 2, f = this.point(c, s + m.front), r = this.point(c, s + m.rear), k = -m.rear / (m.front - m.rear); let dx = f[0] - r[0], dz = f[2] - r[2], l = Math.hypot(dx, dz) || 1;
+    if (c.off || c.slant) { // beside the lane; the front is further over than the rear while it changes
+      for (const [q, o] of [[f, c.off + c.slant * m.front], [r, c.off + c.slant * m.rear]] as const) { q[0] += Math.cos(q[3]) * o; q[2] -= Math.sin(q[3]) * o; const h = [true, false].map((up) => this.o.height(q[0], q[2], up)).sort((a, b) => Math.abs(a - q[1]) - Math.abs(b - q[1]))[0]; if (Math.abs(h - q[1]) < .8) q[1] = h; }
+      dx = f[0] - r[0]; dz = f[2] - r[2]; l = Math.hypot(dx, dz) || 1;
+    }
     c.x = r[0] + dx * k; c.y = r[1] + (f[1] - r[1]) * k; c.z = r[2] + dz * k; c.yaw = Math.atan2(dx, dz); c.tilt = -Math.atan2(f[1] - r[1], l);
     c.spin = (c.spin + c.v * dt / m.wheel) % (2 * Math.PI); c.steer = clamp(wrap(f[3] - c.yaw), -.6, .6);
-    let side = 0; for (const { p, at } of c.route) if (at + p.len > c.s - m.L / 2 && at - c.s < 32 && !p.rank && Math.abs(p.turn) > .45) { side = p.turn; break; }
-    c.lights = LIT.day + (c.brake ? LIT.brake : 0) + (side && Math.floor(this.time * 2.8 + c.id * .37) % 2 ? side > 0 ? LIT.left : LIT.right : 0);
+    let side = c.signal; if (!side) for (const { p, at } of c.route) if (at + p.len > c.s - m.L / 2 && at - c.s < 32 && !p.rank && Math.abs(p.turn) > .45) { side = p.turn; break; }
+    c.lights = LIT.day + (c.brake ? LIT.brake : 0) + (side && Math.floor(this.time * 2.8 + c.id * .37) % 2 ? side === 2 ? LIT.left + LIT.right : side > 0 ? LIT.left : LIT.right : 0);
   }
   /** x, y, z and heading of the lane, `s` metres driven. */
-  private point(c: Car, s: number): [number, number, number, number] {
+  private point(c: { route: Route }, s: number): [number, number, number, number] {
     let e = c.route[0]; for (const q of c.route) { if (q.at > s) break; e = q; }
     const p = e.p, i = p.seek(s - e.at), f = (s - e.at - p.s[i]) / (p.s[i + 1] - p.s[i]); return [p.x[i] + (p.x[i + 1] - p.x[i]) * f, p.y[i] + (p.y[i + 1] - p.y[i]) * f, p.z[i] + (p.z[i + 1] - p.z[i]) * f, Math.atan2(p.x[i + 1] - p.x[i], p.z[i + 1] - p.z[i])];
   }

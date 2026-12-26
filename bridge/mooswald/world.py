@@ -98,6 +98,8 @@ class MooswaldWorld(World):
       print(describe(car['gpu']))
     if car['hit'] > 1:
       print(f"Collision at {car['hit'] * 3.6:.0f} km/h")
+    if car.get('news'):
+      print(car['news'])
     if car['edge']:
       print('End of the district: back at the start. Press 2 to let openpilot drive again.')
       self._quiet = time.monotonic() + AFTER_RESET

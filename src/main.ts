@@ -8,6 +8,7 @@ import { buildEgo } from './ego';
 import { Keys } from './keys';
 import { askConfig, follow, type Order } from './link';
 import { buildScene } from './scene';
+import type { Kind } from './situations';
 import { STARTS } from './starts';
 import { TRAFFIC, type Amount } from './traffic';
 import { CAR, Vehicle, type Controls } from './vehicle';
@@ -36,7 +37,7 @@ async function start() {
   const world = await buildScene(renderer, loading), { scene } = world, ego = await buildEgo(), car = new Vehicle(world.physics, () => world.traffic.cars);
   ego.root.rotation.order = 'YXZ'; scene.add(ego.root); world.finish();
   const rig = new THREE.Object3D(); rig.rotation.order = 'YXZ'; scene.add(rig); // follows the car, but is not hidden with it: the dashcams hang here
-  const me = () => ({ x: car.pos.x, y: car.pos.y, z: car.pos.z, yaw: car.yaw, speed: car.speed, width: CAR.size.width, length: CAR.size.length });
+  const me = () => ({ x: car.pos.x, y: car.pos.y, z: car.pos.z, yaw: car.yaw, speed: car.speed, width: CAR.size.width, length: CAR.size.length, hit: car.hit, accel: car.accel });
   const reset = () => { const s = STARTS.find((q) => q.id === place.value)!; car.place(s.x, s.z, s.yaw); world.restart(me(), traffic.value as Amount); }; reset(); place.onchange = traffic.onchange = reset;
 
   /** Lets the car drive for `dt` seconds and brings the scene up to date. True when it reached the edge of the district and is back at the start. */
@@ -49,8 +50,9 @@ async function start() {
     ego.update(car); world.update(dt, car.pos, car.yaw); rig.updateMatrixWorld(true);
   }
 
-  const keys = new Keys(), speed = $('speed'), street = $('street'); let since = 1;
+  const keys = new Keys(), speed = $('speed'), street = $('street'), test = $('test'); let since = 1;
   function show(dt: number) {
+    for (const [k, kind] of Object.entries(TESTS)) if (keys.hit(k)) world.situations.ask(kind); if (test.textContent !== world.situations.text) test.textContent = world.situations.text;
     speed.textContent = String(Math.round(Math.abs(car.speed) * 3.6));
     if ((since += dt) > .4) { since = 0; street.textContent = world.street(car.pos.x, car.pos.z); }
   }
@@ -83,7 +85,7 @@ async function start() {
       const now = performance.now(); rate += (1000 / (now - last) - rate) * .1; last = now; ms = now - begun; show(o.dt);
       if (frame++ % 10 === 0) { note.textContent = o.engaged ? 'openpilot drives' : 'You drive'; pace.textContent = `${rate.toFixed(0)} pictures/s, ${ms.toFixed(0)} ms each`; hud.classList.toggle('slow', frame > 60 && rate < 18.5); }
       const { pos, yaw, pitch, roll, accel, climb, yawRate, pitchRate, rollRate, steer, hit } = car;
-      return { pictures, state: { frame, x: pos.x, y: pos.y + MOUNT.up, z: pos.z, yaw, pitch, roll, speed: car.speed, accel, climb, yawRate, pitchRate, rollRate, steer, edge, hit: +hit.toFixed(2), ms: Math.round(ms), commands: keys.commands(), ...(frame === 1 ? { gpu } : {}) } };
+      return { pictures, state: { frame, x: pos.x, y: pos.y + MOUNT.up, z: pos.z, yaw, pitch, roll, speed: car.speed, accel, climb, yawRate, pitchRate, rollRate, steer, edge, hit: +hit.toFixed(2), ms: Math.round(ms), commands: keys.commands(), news: world.situations.news(), ...(frame === 1 ? { gpu } : {}) } };
     }, (gone) => { note.textContent = gone ? 'Bridge lost, waiting for it to come back' : ''; });
   }
 
@@ -109,6 +111,8 @@ async function start() {
     });
   }
 }
+/** Keys that start a test situation. */
+const TESTS: Record<string, Kind> = { Digit4: 'brake', Digit5: 'cutin', Digit6: 'standing' };
 const HALF_TURN = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI);
 
 start().catch((e) => { console.error(e); hud.hidden = false; title.hidden = true; note.textContent = e instanceof Error ? e.message : 'Could not start'; });

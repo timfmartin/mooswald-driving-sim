@@ -2,6 +2,8 @@
 
 Small stand-ins take the place of the openpilot modules that mooswald.world needs, and a plain web client takes the place of the page.
 """
+import contextlib
+import io
 import json
 import multiprocessing
 import subprocess
@@ -250,6 +252,13 @@ class Exchange(unittest.TestCase):
     self.assertEqual(queue.get(timeout=1), ('command', 'cruise_cancel'))
     w.apply_controls(10, 1, 0)
     self.assertEqual(post(w.link, body(CAR, 1))['throttle'], 0)
+
+  def test_results_of_test_situations_are_printed(self):
+    w, _, _ = self.start(wide=False)
+    with contextlib.redirect_stdout(io.StringIO()) as out:
+      post(w.link, body({**CAR, 'news': 'Car cuts in: now'}, 10))
+      post(w.link, body({**CAR, 'news': ''}, 10))
+    self.assertEqual(out.getvalue(), 'Car cuts in: now\n')
 
   def test_only_our_page_may_talk(self):
     w, _, _ = self.start(wide=False)

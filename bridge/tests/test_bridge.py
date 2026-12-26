@@ -37,6 +37,7 @@ def install_stand_ins():
   class SimulatorState:
     def __init__(self):
       self.valid = self.is_engaged = False
+      self.user_gas = self.user_brake = 0.0
       self.gps, self.imu = types.SimpleNamespace(), types.SimpleNamespace()
 
   class SimulatorBridge:
@@ -217,10 +218,28 @@ class Exchange(unittest.TestCase):
     w.apply_controls(1.0, 0, 0)
     self.assertEqual(post(w.link, data)['steer'], 5.0)
 
+  def test_gas_overrides_openpilot(self):
+    w, _, _ = self.start(wide=False)
+    data, state = body({**CAR, 'speed': 0}, 1), SimulatorState()
+    state.is_engaged = True
+    w.read_sensors(state)
+    w.apply_controls(0.0, 0.0, 1.0)  # openpilot holds the car at a stop
+    self.assertEqual((post(w.link, data)['throttle'], post(w.link, data)['brake']), (0, 1))
+    state.user_gas = 1.0  # the driver taps the gas
+    w.read_sensors(state)
+    state.user_gas = 0.0
+    w.read_sensors(state)
+    w.apply_controls(0.0, 0.0, 0.0)  # openpilot sends nothing while overridden
+    got = post(w.link, data)
+    self.assertEqual((got['throttle'], got['brake'], got['engaged']), (1.0, 0.0, True))
+    time.sleep(world.HOLD)
+    w.apply_controls(0.0, 0.0, 1.0)
+    self.assertEqual(post(w.link, data)['brake'], 1.0)
+
   def test_edge_of_the_district(self):
     w, _, queue = self.start(wide=False)
     queue.get(timeout=1)
-    w.read_sensors(types.SimpleNamespace(is_engaged=True, gps=types.SimpleNamespace(), imu=types.SimpleNamespace()))
+    w.read_sensors(types.SimpleNamespace(is_engaged=True, user_gas=0.0, gps=types.SimpleNamespace(), imu=types.SimpleNamespace()))
     post(w.link, body({**CAR, 'edge': True}, 1))
     self.assertEqual(queue.get(timeout=1), ('command', 'cruise_cancel'))
     w.apply_controls(10, 1, 0)
@@ -250,3 +269,36 @@ class Exchange(unittest.TestCase):
 
 if __name__ == '__main__':
   unittest.main()
+
+
+class OnnxWarp(unittest.TestCase):
+  """The picture warp of mooswald.modeld_onnx, which has to match openpilot's (tinygrad_repo/examples/openpilot/compile_warp.py)."""
+
+  def test_shift(self):
+    from mooswald.modeld_onnx import Warp
+    w, h, stride, y_height = 40, 24, 64, 32
+    frame = np.zeros(stride * (y_height + h // 2), np.uint8)
+    frame[:stride * h].reshape(h, stride)[:, :w] = (np.arange(w)[None, :] + 50 * (np.arange(h)[:, None] % 4)) % 256
+    uv = frame[stride * y_height:].reshape(h // 2, stride)
+    uv[:, 0:w:2], uv[:, 1:w:2] = 7, 9  # U, V
+    shift = np.array([[1, 0, 3], [0, 1, 2], [0, 0, 1]], np.float32)  # model pixel (x, y) shows camera pixel (x + 3, y + 2)
+    out = Warp(w, h, stride, y_height, model_w=16, model_h=8)(frame, shift)
+    self.assertEqual(out.shape, (6, 4, 8))
+    y = frame[:stride * h].reshape(h, stride)
+    np.testing.assert_array_equal(out[0], y[2:10:2, 3:19:2])   # even rows, even columns
+    np.testing.assert_array_equal(out[3], y[3:11:2, 4:20:2])   # odd rows, odd columns
+    self.assertTrue((out[4] == 7).all() and (out[5] == 9).all())
+
+  def test_clamped_at_the_edge(self):
+    from mooswald.modeld_onnx import Warp
+    w, h, stride, y_height = 8, 8, 8, 8
+    frame = np.arange(stride * (y_height + h // 2), dtype=np.uint8)
+    far = np.array([[1, 0, 100], [0, 1, -100], [0, 0, 1]], np.float32)
+    out = Warp(w, h, stride, y_height, model_w=4, model_h=4)(frame, far)
+    self.assertTrue((out[:4] == frame[w - 1]).all())  # top right pixel of the picture
+
+  def test_before_calibration(self):
+    from mooswald.modeld_onnx import Warp
+    frame = np.arange(8 * 12, dtype=np.uint8)
+    out = Warp(8, 8, 8, 8, model_w=4, model_h=4)(frame, np.zeros((3, 3), np.float32))  # what modeld sends until it is calibrated
+    self.assertEqual(out.shape, (6, 2, 2))

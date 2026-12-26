@@ -17,7 +17,7 @@ Open the address it prints. W A S D drive, Space brakes hard, C changes the came
 
 ## Let openpilot drive
 
-Made for Linux with a fast graphics card. Developed against openpilot commit `8acf040` (24 December 2026). Other versions may name their cameras or modules differently. The driving model of that commit has not been tried in here yet: the test drives used the one from openpilot 0.11.0. On a PC openpilot runs its small driving model on the processor; the big one is only for comma's external graphics unit.
+Made for Linux with a fast graphics card. Developed against openpilot commit `8acf040` (24 December 2026). Other versions may name their cameras or modules differently. On a PC openpilot runs its small driving model on the processor through tinygrad, on a single core; the big one is only for comma's external graphics unit. On a laptop that takes about 0.6 s per picture instead of the 50 ms there are, and openpilot never becomes ready. So the bridge can run the very same model file with onnxruntime instead, on several cores in about 20 ms (`--onnx`, step 3). `python bridge/check_modeld_onnx.py` compares the two.
 
 **1. Set up openpilot once**, as in its own [guide](https://github.com/commaai/openpilot/tree/master/tools):
 
@@ -26,7 +26,8 @@ Made for Linux with a fast graphics card. Developed against openpilot commit `8a
     git checkout 8acf040
     tools/op.sh setup
     source .venv/bin/activate
-    scons -u
+    scons -u -j4
+    uv pip install onnxruntime
 
 If the build says "LLVM not found", install LLVM (`sudo apt install llvm`) and build again. Without it the driving model is left out.
 
@@ -40,14 +41,16 @@ If the build says "LLVM not found", install LLVM (`sudo apt install llvm`) and b
 **3. Start both**, each in its own terminal:
 
     cd ~/openpilot && source .venv/bin/activate
-    ./openpilot/tools/sim/launch_openpilot.sh
+    BLOCK=modeld ./openpilot/tools/sim/launch_openpilot.sh
 
 and
 
     cd ~/openpilot && source .venv/bin/activate
-    python ~/mooswald-driving-sim/bridge/run_bridge.py
+    python ~/mooswald-driving-sim/bridge/run_bridge.py --onnx
 
-A window opens and shows what the dashcam sees. Wait until openpilot is ready, then press **2** to engage it.
+A window opens and shows what the dashcam sees. openpilot engages by itself once it is ready; otherwise press **2**. From a standstill the model waits, as in the car: tap **W** to get going. The gas overrides openpilot while it is pressed, and openpilot drives on when you let go.
+
+For openpilot's own modeld leave out both `BLOCK=modeld` and `--onnx`.
 
 | Key | |
 |---|---|
@@ -63,7 +66,7 @@ A window opens and shows what the dashcam sees. Wait until openpilot is ready, t
 
 All other keys work in the window and in the terminal.
 
-Useful options: `--start padua` (all places are in `src/starts.ts`), `--graphics Medium`, `--no_wide` for one camera instead of two, `--openpilot <folder>` if it is not in `~/openpilot`. `--help` lists the rest.
+Useful options: `--start padua` (all places are in `src/starts.ts`), `--graphics Medium`, `--no_wide` for one camera instead of two, `--onnx other.onnx` for another driving model of the same kind, `--onnx_threads`, `--openpilot <folder>` if it is not in `~/openpilot`. `--help` lists the rest.
 
 ### Graphics card
 

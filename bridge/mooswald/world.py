@@ -71,6 +71,7 @@ class MooswaldWorld(World):
     self.queue, self.car, self.engaged = queue, None, False
     self.actuators = actuators  # openpilot's latest carControl.actuators, see MooswaldBridge
     self._order, self._pedals, self._wheel, self._reset, self._quiet = STANDING, (0.0, 0.0, 0.0), (0.0, 0.0), False, 0.0
+    self._gas = (0.0, 0.0)  # the driver's gas pedal while openpilot drives, and until when it counts
     self._told, self._frames = 0.0, 0
     self.link = Link(page, dual_camera, start, self._on_frame, self._get_order, port, graphics)
     print(f'Building the district, this can take a minute: {self.link.url}')
@@ -118,7 +119,10 @@ class MooswaldWorld(World):
     if now < self._quiet:
       self._order = STANDING
     elif self.engaged:
-      self._order = {'steer': self._steer(steer_sim), 'throttle': float(throttle_out), 'brake': float(brake_out)}
+      throttle, brake = float(throttle_out), float(brake_out)
+      if now < self._gas[1]:  # pressing the gas overrides openpilot's longitudinal control, as in the car; it sends 0 meanwhile
+        throttle, brake = max(throttle, self._gas[0]), 0.0
+      self._order = {'steer': self._steer(steer_sim), 'throttle': throttle, 'brake': brake}
     else:
       if throttle_out or brake_out:
         self._pedals = (float(throttle_out), float(brake_out), now + HOLD)
@@ -156,6 +160,8 @@ class MooswaldWorld(World):
 
   def read_sensors(self, state: SimulatorState):
     self.engaged = state.is_engaged
+    if state.user_gas:  # openpilot's bridge reports a key press once; it keeps working for a moment, like the pedals above
+      self._gas = (float(state.user_gas), time.monotonic() + HOLD)
     sensors(self.car, state)
 
   def tick(self):

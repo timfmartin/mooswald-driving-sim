@@ -3,6 +3,7 @@
 import argparse
 import os
 import signal
+import subprocess
 import sys
 import termios
 import threading
@@ -10,6 +11,30 @@ from multiprocessing import Queue
 from pathlib import Path
 
 PAGE = Path(__file__).resolve().parent.parent / 'dist'
+MODELD_ONNX = Path(__file__).resolve().parent / 'mooswald' / 'modeld_onnx.py'
+
+
+def running(name: str) -> bool:
+  """Whether a process with this command line is running, as openpilot's manager names its processes."""
+  for cmdline in Path('/proc').glob('[0-9]*/cmdline'):
+    try:
+      if cmdline.read_bytes().replace(b'\0', b' ').strip().decode(errors='replace') == name:
+        return True
+    except OSError:
+      pass
+  return False
+
+
+def start_modeld(model: str | None, threads: int) -> subprocess.Popen:
+  """openpilot's modeld with onnxruntime, see mooswald/modeld_onnx.py."""
+  if running('openpilot.selfdrive.modeld.modeld'):
+    sys.exit("openpilot's own modeld is running. For --onnx start openpilot with BLOCK=modeld, see the README.")
+  try:
+    import onnxruntime  # noqa: F401
+  except ImportError:
+    sys.exit("--onnx needs onnxruntime in openpilot's Python environment: uv pip install onnxruntime")
+  command = [sys.executable, str(MODELD_ONNX), '--threads', str(threads)] + (['--model', model] if model else [])
+  return subprocess.Popen(command, start_new_session=True)
 
 
 def find_openpilot(given: str | None) -> Path:
@@ -30,6 +55,9 @@ def main():
   parser.add_argument('--browser', help='Chrome or Chromium program to use, or "none" to open the address yourself')
   parser.add_argument('--browser_arg', action='append', default=[], help='further argument for the browser, can be repeated')
   parser.add_argument('--port', type=int, default=0, help='fixed port for the page (default: any free one)')
+  parser.add_argument('--onnx', nargs='?', const='', metavar='MODEL', help="run the driving model with onnxruntime instead of openpilot's "
+                      'modeld, which is too slow on most PCs; openpilot must be started with BLOCK=modeld. Optionally another ONNX file')
+  parser.add_argument('--onnx_threads', type=int, default=4, help='processor cores for --onnx (default: %(default)s)')
   args = parser.parse_args()
   if not (PAGE / 'index.html').is_file():
     sys.exit(f'{PAGE} is missing. Build the page first: npm install && npm run build')
@@ -39,6 +67,7 @@ def main():
   except ImportError as e:
     sys.exit(f"{e}\nRun this in openpilot's Python environment: source .venv/bin/activate")
 
+  modeld = start_modeld(args.onnx or None, args.onnx_threads) if args.onnx is not None else None
   queue: Queue = Queue()
   bridge = MooswaldBridge(not args.no_wide, page=PAGE, start=args.start, graphics=args.graphics, port=args.port, browser=args.browser, browser_args=args.browser_arg)
   terminal = termios.tcgetattr(sys.stdin) if sys.stdin.isatty() else None
@@ -47,6 +76,8 @@ def main():
   def finish():
     """Ends this program together with the bridge, also when the window was closed while the keyboard reader still waits for a key."""
     process.join()
+    if modeld is not None:
+      modeld.terminate()
     if terminal:
       termios.tcsetattr(sys.stdin, termios.TCSADRAIN, terminal)
     os._exit(process.exitcode or 0)

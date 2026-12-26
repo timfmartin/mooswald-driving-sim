@@ -12,6 +12,7 @@ from openpilot.tools.sim.lib.common import H, W, SimulatorState, World, vec3
 
 from mooswald import geo
 from mooswald.browser import Browser, describe
+from mooswald.car import steering_wheel_for
 from mooswald.link import HEIGHT, WIDTH, Link
 
 GRAVITY = 9.81
@@ -61,13 +62,14 @@ def nv12_camerad(base):
 
 class MooswaldWorld(World):
   def __init__(self, queue, dual_camera: bool, page: Path, start: str, port: int = 0, graphics: str = 'High', browser: str | None = None,
-               browser_args: list[str] | None = None, wanted=lambda: True):
+               browser_args: list[str] | None = None, wanted=lambda: True, actuators=None):
     super().__init__(dual_camera)
     assert (W, H) == (WIDTH, HEIGHT), 'openpilot changed the size of its simulated cameras'
     blank = np.zeros((H * 3 // 2, W), np.uint8)
     blank[H:] = 128
     self.road_image = self.wide_road_image = blank
     self.queue, self.car, self.engaged = queue, None, False
+    self.actuators = actuators  # openpilot's latest carControl.actuators, see MooswaldBridge
     self._order, self._pedals, self._wheel, self._reset, self._quiet = STANDING, (0.0, 0.0, 0.0), (0.0, 0.0), False, 0.0
     self._told, self._frames = 0.0, 0
     self.link = Link(page, dual_camera, start, self._on_frame, self._get_order, port, graphics)
@@ -116,7 +118,7 @@ class MooswaldWorld(World):
     if now < self._quiet:
       self._order = STANDING
     elif self.engaged:
-      self._order = {'steer': float(steer_sim), 'throttle': float(throttle_out), 'brake': float(brake_out)}
+      self._order = {'steer': self._steer(steer_sim), 'throttle': float(throttle_out), 'brake': float(brake_out)}
     else:
       if throttle_out or brake_out:
         self._pedals = (float(throttle_out), float(brake_out), now + HOLD)
@@ -124,6 +126,18 @@ class MooswaldWorld(World):
         self._wheel = (float(steer_sim) * 5, now + HOLD)  # the bridge's 6 degrees per key press are too few for a corner in town
       pedals, wheel = self._pedals if now < self._pedals[2] else (0.0, 0.0), self._wheel if now < self._wheel[1] else (0.0,)
       self._order = {'steer': wheel[0], 'throttle': pedals[0], 'brake': pedals[1]}
+
+  def _steer(self, steer_sim) -> float:
+    """The steering wheel angle openpilot wants.
+
+    openpilot's bridge passes carControl.actuators.steeringAngleDeg. That is only filled for cars steered by angle; the Honda Civic
+    that openpilot believes it is in is steered by torque, and gets 0 there. Every car gets the curvature it should drive, so the
+    page's car is steered to that curvature, the way openpilot steers a car that takes angles.
+    """
+    actuators = self.actuators() if self.actuators is not None else None
+    if actuators is None or self.car is None:
+      return float(steer_sim)
+    return steering_wheel_for(float(actuators.curvature), float(self.car['speed']))
 
   def read_state(self):
     now = time.monotonic()
@@ -168,4 +182,6 @@ class MooswaldBridge(SimulatorBridge):
     simulated_sensors.Camerad = nv12_camerad(simulated_sensors.Camerad)
 
   def spawn_world(self, q):
-    return MooswaldWorld(q, self.dual_camera, **self.options, wanted=lambda: self._keep_alive)
+    # SimulatorBridge makes simulated_car after the world, and updates its SubMaster before every apply_controls
+    return MooswaldWorld(q, self.dual_camera, **self.options, wanted=lambda: self._keep_alive,
+                         actuators=lambda: self.simulated_car.sm['carControl'].actuators if hasattr(self, 'simulated_car') else None)

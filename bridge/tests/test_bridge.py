@@ -13,7 +13,7 @@ import unittest
 import urllib.error
 import urllib.request
 from collections import namedtuple
-from math import cos, pi, radians, sin
+from math import atan, cos, pi, radians, sin
 from pathlib import Path
 
 import numpy as np
@@ -194,6 +194,28 @@ class Exchange(unittest.TestCase):
     got = post(w.link, data)
     self.assertEqual((got['reset'], got['steer'], got['brake']), (True, 0, 0))
     self.assertFalse(post(w.link, data)['reset'])
+
+  def test_steers_to_openpilots_curvature(self):
+    # openpilot's bridge hands over steeringAngleDeg, which stays 0 for a car steered by torque like the Civic
+    actuators = types.SimpleNamespace(curvature=0.0)
+    w, _, _ = self.start(wide=False, actuators=lambda: actuators)
+    data = body({**CAR, 'speed': 10}, 1)
+    post(w.link, data)  # the bridge steers for the speed in the last frame
+    state = SimulatorState()
+    state.is_engaged = True
+    w.read_sensors(state)
+    actuators.curvature = 0.01  # 100 m radius, to the right in openpilot's convention
+    w.apply_controls(0.0, 0, 0)
+    got = post(w.link, data)['steer']
+    self.assertAlmostEqual(got, -15.38 * atan(0.01 * 2.7 * (1 + 5.64e-4 * 100)) * 180 / pi, 3)  # right is negative on the wheel
+    self.assertLess(got, -20)
+    actuators.curvature = -0.01
+    w.apply_controls(0.0, 0, 0)
+    self.assertAlmostEqual(post(w.link, data)['steer'], -got, 3)
+    state.is_engaged = False  # driving yourself: the keyboard steers, not openpilot
+    w.read_sensors(state)
+    w.apply_controls(1.0, 0, 0)
+    self.assertEqual(post(w.link, data)['steer'], 5.0)
 
   def test_edge_of_the_district(self):
     w, _, queue = self.start(wide=False)

@@ -17,7 +17,7 @@ Open the address it prints. W A S D drive, Space brakes hard, C changes the came
 
 ## Let openpilot drive
 
-Made for Linux with a fast graphics card. Developed against openpilot commit `8acf040` (24 December 2026). Other versions may name their cameras or modules differently.
+Made for Linux with a fast graphics card. Developed against openpilot commit `8acf040` (24 December 2026). Other versions may name their cameras or modules differently. The driving model of that commit has not been tried in here yet: the test drives used the one from openpilot 0.11.0. On a PC openpilot runs its small driving model on the processor; the big one is only for comma's external graphics unit.
 
 **1. Set up openpilot once**, as in its own [guide](https://github.com/commaai/openpilot/tree/master/tools):
 
@@ -96,7 +96,7 @@ Tests of the bridge, without openpilot or a browser: `python3 -m unittest discov
 
 ## Limits
 
-- There is no moving traffic, only parked cars, and nobody walks around. Traffic lights change, but openpilot does not stop for them by default.
+- There is no moving traffic, only parked cars, and nobody walks around. Traffic lights change. Since version 1.0 openpilot is meant to stop at red ones on supported cars; whether it does so in here is not tested.
 - Only the main roads have measured lane markings. Side streets have none, as in reality for most of them.
 - Always sunny and dry.
 

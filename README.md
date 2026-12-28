@@ -67,7 +67,19 @@ For openpilot's own modeld leave out both `BLOCK=modeld` and `--onnx`.
 
 Where nothing else is said, the keys work in the window and in the terminal.
 
-Useful options: `--start padua` (all places are in `src/starts.ts`), `--traffic none` (or `light`, `normal`, `dense`), `--graphics Medium`, `--no_wide` for one camera instead of two, `--onnx other.onnx` for another driving model of the same kind, `--onnx_threads`, `--openpilot <folder>` if it is not in `~/openpilot`. `--help` lists the rest.
+Useful options: `--start padua` (all places are in `src/starts.ts`), `--traffic none` (or `light`, `normal`, `dense`), `--graphics Medium`, `--no_wide` for one camera instead of two, `--onnx other.onnx` for another driving model of the same kind, `--onnx_threads`, `--record drive.mp4` (see below), `--openpilot <folder>` if it is not in `~/openpilot`. `--help` lists the rest.
+
+### Record a video
+
+    python ~/mooswald-driving-sim/bridge/run_bridge.py --onnx --record drive.mp4
+
+saves what openpilot sees, with what it makes of it drawn on top as on its own screen:
+
+- the planned path, green while openpilot drives, grey while it is overridden or off
+- lane lines in white, the brighter the surer the model; road edges in red
+- a panel with openpilot's state, speed, steering wheel, the curve it wants and its warnings
+
+The pictures are the road camera's, taken from openpilot itself: exactly what the driving model got, at half size (964 × 604). The video runs at 20 frames per second. When the page delivers fewer, pictures are shown twice, so the video keeps time with the drive. The file is finished when the bridge ends. The recorder runs at low priority, so a busy computer costs the video pictures, not the drive. It uses ffmpeg, which openpilot's Python environment already has. `python bridge/mooswald/record.py drive.mp4` records on its own until Ctrl+C, for example next to a bridge that was started without `--record`.
 
 ### Graphics card
 
@@ -125,7 +137,7 @@ The car ahead brakes with 5 m/s², above 65 km/h with 4. From openpilot's normal
 | `public/` | the finished district and textures |
 | `pipeline/` | makes the district from open data |
 
-Tests of the bridge, without openpilot or a browser: `python3 -m unittest discover bridge/tests` (needs numpy).
+Tests of the bridge, without openpilot or a browser: `python3 -m unittest discover bridge/tests` (needs numpy; the recorder's tests also Pillow and ffmpeg).
 
 ## Limits
 

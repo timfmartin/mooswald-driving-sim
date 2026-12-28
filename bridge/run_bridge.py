@@ -2,6 +2,7 @@
 """Lets openpilot drive through Mooswald. Start it inside openpilot's own Python environment, see the README."""
 import argparse
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -12,6 +13,7 @@ from pathlib import Path
 
 PAGE = Path(__file__).resolve().parent.parent / 'dist'
 MODELD_ONNX = Path(__file__).resolve().parent / 'mooswald' / 'modeld_onnx.py'
+RECORD = Path(__file__).resolve().parent / 'mooswald' / 'record.py'
 
 
 def running(wanted) -> int | None:
@@ -39,6 +41,19 @@ def start_modeld(model: str | None, threads: int) -> subprocess.Popen:
   return subprocess.Popen(command, start_new_session=True)
 
 
+def start_recording(video: Path, label: str) -> subprocess.Popen:
+  """mooswald/record.py: what openpilot sees, with its plan drawn on top, as a video."""
+  if not shutil.which('ffmpeg'):
+    sys.exit('--record needs ffmpeg, for example: sudo apt install ffmpeg')
+  try:
+    import PIL  # noqa: F401
+  except ImportError:
+    sys.exit("--record needs Pillow in openpilot's Python environment: uv pip install pillow")
+  if not video.parent.is_dir():
+    sys.exit(f'--record: the folder {video.parent} does not exist')
+  return subprocess.Popen([sys.executable, str(RECORD), str(video), '--parent', str(os.getpid()), '--label', label], start_new_session=True)
+
+
 def find_openpilot(given: str | None) -> Path:
   places = [Path(given)] if given else [Path.cwd(), Path(os.environ.get('OPENPILOT_DIR', Path.home() / 'openpilot'))]
   for p in places:
@@ -61,6 +76,8 @@ def main():
   parser.add_argument('--onnx', nargs='?', const='', metavar='MODEL', help="run the driving model with onnxruntime instead of openpilot's "
                       'modeld, which is too slow on most PCs; openpilot must be started with BLOCK=modeld. Optionally another ONNX file')
   parser.add_argument('--onnx_threads', type=int, default=4, help='processor cores for --onnx (default: %(default)s)')
+  parser.add_argument('--record', type=Path, metavar='VIDEO', help="save what openpilot sees, with its path, lane lines and state drawn on top, "
+                      'as an MP4 (needs ffmpeg). The file is finished when the bridge ends')
   args = parser.parse_args()
   if not (PAGE / 'index.html').is_file():
     sys.exit(f'{PAGE} is missing. Build the page first: npm install && npm run build')
@@ -71,6 +88,8 @@ def main():
     sys.exit(f"{e}\nRun this in openpilot's Python environment: source .venv/bin/activate")
 
   modeld = start_modeld(args.onnx or None, args.onnx_threads) if args.onnx is not None else None
+  model = "openpilot's modeld" if args.onnx is None else f"{Path(args.onnx).name if args.onnx else 'driving_supercombo.onnx'} with onnxruntime"
+  recorder = start_recording(args.record.resolve(), f'{model} · Mooswald, {args.start}') if args.record else None
   queue: Queue = Queue()
   bridge = MooswaldBridge(not args.no_wide, page=PAGE, start=args.start, traffic=args.traffic, graphics=args.graphics, port=args.port, browser=args.browser,
                           browser_args=args.browser_arg)
@@ -82,10 +101,17 @@ def main():
     process.join()
     if modeld is not None:
       modeld.terminate()
+    if recorder is not None:
+      recorder.terminate()
+      try:
+        recorder.wait(60)  # until ffmpeg has finished the file
+      except subprocess.TimeoutExpired:
+        print(f'The video {args.record} is not finished yet, ffmpeg is still writing it.')
     if terminal:
       termios.tcsetattr(sys.stdin, termios.TCSADRAIN, terminal)
     os._exit(process.exitcode or 0)
-  threading.Thread(target=finish, daemon=True).start()
+  finisher = threading.Thread(target=finish, daemon=True)
+  finisher.start()
 
   def watch_modeld():
     code = modeld.wait()
@@ -99,7 +125,7 @@ def main():
   else:
     from openpilot.tools.sim.lib.keyboard_ctrl import keyboard_poll_thread as poll
   poll(queue)  # returns after q
-  process.join()
+  finisher.join()  # ends the program, after the driving model and the video
 
 
 if __name__ == '__main__':

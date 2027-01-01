@@ -1,6 +1,5 @@
 """Checks the video recorder without openpilot: python3 -m unittest discover bridge/tests (needs numpy and Pillow, the video checks ffmpeg)."""
 import json
-import os
 import shutil
 import subprocess
 import sys
@@ -121,6 +120,17 @@ class Drawing(unittest.TestCase):
     self.assertGreater(out[round(v), round(u)].min(), 200)  # white lane line
     self.assertLess(out[-3, 900].max(), 70)  # the map credits' dark strip
     self.assertLess(out[14, 14].max(), 70)  # the panel, top left
+
+    self.assertLess(abs(out[40, 900] - (100, 100, 100)).max(), 5)  # no navigation, no sign at the top right
+
+    s.nav, s.nav_text, s.nav_then, s.nav_left, s.asking = ('turn', 'right', 30.0), 'Turn right', 'then arrive', 450.0, 'turnRight'
+    asked = np.asarray(Overlay(964, 604).draw(picture, s, view, 1.5)).astype(int)
+    cyan = (asked[:, 480:, 2] > 200) & (asked[:, 480:, 0] < 150)
+    self.assertGreater(cyan[:140].sum(), 300)  # the sign's frame, arrow and last line while the model is asked
+    self.assertLess(asked[30, 950].max(), 70)  # its dark box
+    s.asking = 'none'
+    told = np.asarray(Overlay(964, 604).draw(picture, s, view, 1.5)).astype(int)
+    self.assertEqual(((told[:140, 480:, 2] > 200) & (told[:140, 480:, 0] < 150)).sum(), 0)
 
     s.active = False
     off = np.asarray(Overlay(964, 604).draw(picture, s, view, 1.5)).astype(int)

@@ -7,6 +7,7 @@ on several cores in well under 50 ms.
 
 Everything else is openpilot's own modeld.main: the same cameras, calibration, desire handling, action and messages. Only its
 ModelState is swapped for OnnxModelState below, which warps the pictures like tinygrad_repo/examples/openpilot/compile_warp.py.
+And when the bridge drives to a place (run_bridge.py --to), the desire also asks for the route's turns and lane changes, see navigate.py.
 
 Start openpilot with BLOCK=modeld, then this inside openpilot's Python environment (run_bridge.py --onnx does that for you):
     python bridge/mooswald/modeld_onnx.py [--model path/to/other.onnx] [--threads 4]
@@ -150,7 +151,10 @@ def main():
   if args.parent:
     end_with(args.parent)
 
+  from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
   from openpilot.selfdrive.modeld import modeld
+  from mooswald.navigate import follow_route
+  follow_route(DesireHelper)  # nothing changes while nobody sends navInstruction
   modeld.ModelState = lambda cam_w, cam_h, chestnut: OnnxModelState(cam_w, cam_h, path=args.model, threads=args.threads)
   modeld.chestnut_compiled = lambda: False  # comma's external graphics unit is never there
   print(f"modeld with onnxruntime on {args.threads} cores: {args.model or 'driving_supercombo.onnx'}", flush=True)

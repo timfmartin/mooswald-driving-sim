@@ -4,6 +4,7 @@
 The pictures are the road camera's, taken from openpilot's VisionIPC: exactly what the driving model gets. On top, as on openpilot's own
 screen: the planned path (green while openpilot drives, grey while it is overridden or off), the lane lines in white (the surer the model,
 the brighter) and the road edges in red. A panel shows openpilot's state, speed, steering wheel, the curve it wants and its warnings.
+When the bridge drives to a place (--to), a sign at the top right shows the next maneuver, and when the model is being asked for it.
 
 run_bridge.py --record starts this. On its own it records whatever feeds openpilot's camerad, until Ctrl+C:
 
@@ -22,6 +23,7 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
+from math import hypot
 from pathlib import Path
 
 import numpy as np
@@ -119,6 +121,11 @@ class Status:
   lanes: list = field(default_factory=list)  # (x, y, z) per lane line
   lane_probs: list[float] = field(default_factory=list)
   edges: list = field(default_factory=list)  # (x, y, z) per road edge
+  nav: tuple | None = None  # navigation: (kind, side, metres to it) of the next maneuver, or None when there is none
+  nav_text: str = ''  # what the navigation says
+  nav_then: str = ''
+  nav_left: float = 0.0  # metres to the destination
+  asking: str = 'none'  # the desire the model is being asked for, see navigate.py
 
   @classmethod
   def read(cls, sm) -> 'Status':
@@ -141,6 +148,12 @@ class Status:
       s.lanes = [(list(l.x), list(l.y), list(l.z)) for l in m.laneLines]
       s.lane_probs = list(m.laneLineProbs)
       s.edges = [(list(e.x), list(e.y), list(e.z)) for e in m.roadEdges]
+    if sm.recv_frame['navInstruction'] and time.monotonic() - sm.logMonoTime['navInstruction'] / 1e9 < 1.0:
+      from mooswald.navigate import desire_for, maneuvers
+      n = sm['navInstruction']
+      ahead = maneuvers(n)
+      s.nav, s.nav_text, s.nav_then, s.nav_left = ahead[0] if ahead else None, n.maneuverPrimaryText, n.maneuverSecondaryText, n.distanceRemaining
+      s.asking = desire_for(ahead)
     return s
 
 
@@ -151,6 +164,35 @@ def font(size: int) -> ImageFont.FreeTypeFont:
     except OSError:
       pass
   return ImageFont.load_default(size)
+
+
+def distance(metres: float) -> str:
+  if metres <= 0:
+    return 'now'
+  if metres >= 1000:
+    return f'{metres / 1000:.1f} km'
+  return f'{round(metres / 10) * 10:.0f} m' if metres >= 100 else f'{metres:.0f} m'
+
+
+def arrow(d: ImageDraw.ImageDraw, x: float, y: float, size: float, kind: str, side: str, color):
+  """A navigation arrow in the square of `size` at (x, y)."""
+  k, s, cx = (-1 if side == 'left' else 1), size, x + size / 2
+  if kind == 'turn':
+    points = [(cx - k * s * .15, y + s * .92), (cx - k * s * .15, y + s * .45), (cx + k * s * .22, y + s * .45)]
+  elif kind == 'fork':
+    points = [(cx - k * s * .1, y + s * .92), (cx - k * s * .1, y + s * .55), (cx + k * s * .2, y + s * .22)]
+  elif kind == 'lane change':
+    points = [(cx - k * s * .22, y + s * .92), (cx - k * s * .22, y + s * .68), (cx + k * s * .22, y + s * .42), (cx + k * s * .22, y + s * .25)]
+  else:
+    points = [(cx, y + s * .92), (cx, y + s * .25)]
+  d.line(points, fill=color, width=max(3, round(s * .11)), joint='curve')
+  (x1, y1), (x2, y2) = points[-2:]
+  length = hypot(x2 - x1, y2 - y1)
+  ux, uy, head = (x2 - x1) / length, (y2 - y1) / length, s * .2
+  d.polygon([(x2 + ux * head * .8, y2 + uy * head * .8), (x2 - uy * head * .75, y2 + ux * head * .75),
+             (x2 + uy * head * .75, y2 - ux * head * .75)], fill=color)
+  if kind == 'arrive':
+    d.ellipse((cx - s * .16, y + s * .02, cx + s * .16, y + s * .34), outline=color, width=max(2, round(s * .06)))
 
 
 def credits() -> str:
@@ -211,13 +253,38 @@ class Overlay:
             (' '.join(warnings) or 'no warnings', self.small, (255, 190, 120) if warnings else (150, 160, 170)),
             (f't = {t:5.1f} s   {self.label}'.rstrip(), self.small, (150, 160, 170))]
     line_h = [round(f.size * 1.35) for _, f, _ in rows]
-    width = max(w * .5, max(f.getlength(text) for text, f, _ in rows) + 24)
+    sign = self._sign(d, s) if s.nav_text else 0
+    width = min(max(w * .5, max(f.getlength(text) for text, f, _ in rows) + 24), w - sign - 30)
     d.rounded_rectangle((10, 10, 10 + width, 26 + sum(line_h)), 8, fill=(8, 12, 16, 185))
     y = 18
     for (text, f, color), step in zip(rows, line_h):
       d.text((22, y), text, font=f, fill=color)
       y += step
     return Image.alpha_composite(picture.convert('RGBA'), over).convert('RGB')
+
+  def _sign(self, d: ImageDraw.ImageDraw, s: Status) -> float:
+    """The navigation at the top right, as a navigation system shows it. Returns its width."""
+    w = self.size[0]
+    asking = s.asking != 'none'
+    lines = [(s.nav_text if s.nav is None else distance(s.nav[2]), self.big, (255, 255, 255))]
+    if s.nav is not None:
+      lines += [(s.nav_text, self.small, (235, 240, 245)),
+                (' · '.join(filter(None, [s.nav_then, f'{distance(s.nav_left)} to go'])), self.small, (150, 160, 170)),
+                ('asking the model: ' + re.sub(r'([A-Z])', r' \1', s.asking).lower() if asking else 'not asking the model yet', self.small,
+                 (90, 220, 255) if asking else (150, 160, 170))]
+    line_h = [round(f.size * 1.35) for _, f, _ in lines]
+    icon = sum(line_h[:3]) if s.nav is not None else 0
+    width = max(f.getlength(text) for text, f, _ in lines) + icon + 36
+    left = w - 10 - width
+    d.rounded_rectangle((left, 10, w - 10, 26 + sum(line_h)), 8, fill=(8, 12, 16, 185),
+                        outline=(90, 220, 255) if asking else None, width=3)
+    if s.nav is not None:
+      arrow(d, left + 12, 16, icon, s.nav[0], s.nav[1], (90, 220, 255) if asking else (255, 255, 255))
+    y = 18
+    for (text, f, color), step in zip(lines, line_h):
+      d.text((left + icon + 24, y), text, font=f, fill=color)
+      y += step
+    return width
 
 
 class Video:
@@ -256,7 +323,7 @@ def record(path: Path, label: str = ''):
   for sig in (signal.SIGINT, signal.SIGTERM):
     signal.signal(sig, lambda *_: stop.append(True))
   camera = VisionIpcClient('camerad', VisionStreamType.VISION_STREAM_NARROW_ROAD, True)
-  sm = messaging.SubMaster(['selfdriveState', 'carState', 'carControl', 'modelV2', 'onroadEvents', 'extrinsicsCalibration'])
+  sm = messaging.SubMaster(['selfdriveState', 'carState', 'carControl', 'modelV2', 'onroadEvents', 'extrinsicsCalibration', 'navInstruction'])
   print(f'Recording to {path} as soon as openpilot gets pictures', flush=True)
   while not stop and not camera.connect(False):
     time.sleep(.1)
@@ -300,4 +367,5 @@ def main():
 
 
 if __name__ == '__main__':
+  sys.path.insert(1, str(Path(__file__).resolve().parent.parent))  # mooswald, when started as a script
   main()

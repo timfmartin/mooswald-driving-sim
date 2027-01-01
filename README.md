@@ -67,7 +67,7 @@ For openpilot's own modeld leave out both `BLOCK=modeld` and `--onnx`.
 
 Where nothing else is said, the keys work in the window and in the terminal.
 
-Useful options: `--start padua` (all places are in `src/starts.ts`), `--traffic none` (or `light`, `normal`, `dense`), `--graphics Medium`, `--no_wide` for one camera instead of two, `--onnx other.onnx` for another driving model of the same kind, `--onnx_threads`, `--record drive.mp4` (see below), `--openpilot <folder>` if it is not in `~/openpilot`. `--help` lists the rest.
+Useful options: `--start padua` (all places are in `src/starts.ts`), `--traffic none` (or `light`, `normal`, `dense`), `--graphics Medium`, `--no_wide` for one camera instead of two, `--onnx other.onnx` for another driving model of the same kind, `--onnx_threads`, `--record drive.mp4` and `--to padua` (both below), `--openpilot <folder>` if it is not in `~/openpilot`. `--help` lists the rest.
 
 ### Record a video
 
@@ -80,6 +80,24 @@ saves what openpilot sees, with what it makes of it drawn on top as on its own s
 - a panel with openpilot's state, speed, steering wheel, the curve it wants and its warnings
 
 The pictures are the road camera's, taken from openpilot itself: exactly what the driving model got, at half size (964 × 604). The video runs at 20 frames per second. When the page delivers fewer, pictures are shown twice, so the video keeps time with the drive. The file is finished when the bridge ends. The recorder runs at low priority, so a busy computer costs the video pictures, not the drive. It uses ffmpeg, which openpilot's Python environment already has. `python bridge/mooswald/record.py drive.mp4` records on its own until Ctrl+C, for example next to a bridge that was started without `--record`.
+
+### Drive to a place
+
+    python ~/mooswald-driving-sim/bridge/run_bridge.py --onnx --start sundgau --to elsaesser
+
+plans a route like a navigation system and has openpilot follow it. The destination is one of the places in `src/starts.ts`, or a point in the scene's metres such as `--to=-850,466` (with `=` when it begins with a minus).
+
+openpilot 1.0's driving model has no input for a route. What it does take is a *desire*: turn left or right, change lanes left or right. openpilot itself only uses that for lane changes the driver starts with the indicator. Here the bridge sends the route as openpilot's own `navInstruction` message, and `modeld_onnx.py` asks the model for the next maneuver:
+
+- **Turns** 35 m before the turn. Asked to turn, the model slows down and takes the next opening on that side, so it is only asked once the car has passed any branch to that side before the turn. Asked 80 m early in a test, it took the wrong opening.
+- **Lane changes** from where the change can begin until the car is in the other lane. Not every lane of a road is in the network: when the car drives more than 2.2 m beside its route's lane, it is also asked to change back into it, except around turns.
+- **Nothing** while the route goes straight on. There the model picks its own way, and now and then it turns off by itself.
+
+When the car leaves its route for a second, the bridge plans a new one. At the destination it switches openpilot off and brakes to a stop; press 2 to drive on. With `--record`, a sign at the top right shows the next maneuver, framed in blue while the model is asked for it.
+
+Routes use the lanes of the main roads (`public/world/lanes.json`). Lanes that run side by side are found from their shapes. Not every place can be reached from every other one, because lanes end at the edge of the district. Only `--onnx` passes the route to the model; openpilot's own modeld does not take it.
+
+How well it drives depends on the model, and on the lanes in the network. In the first tests, on the way from Sundgauallee into Paduaallee, the model was asked at the right moment and turned, but from the wrong lane: the network has no separate turn lanes, so the route could not ask it to move into the right-turn lane first. Once stopped, the model seldom sets off again by itself; the driver has to tap the gas.
 
 ### Graphics card
 
@@ -137,7 +155,7 @@ The car ahead brakes with 5 m/s², above 65 km/h with 4. From openpilot's normal
 | `public/` | the finished district and textures |
 | `pipeline/` | makes the district from open data |
 
-Tests of the bridge, without openpilot or a browser: `python3 -m unittest discover bridge/tests` (needs numpy; the recorder's tests also Pillow and ffmpeg).
+Tests of the bridge, without openpilot or a browser: `python3 -m unittest discover bridge/tests` (needs numpy; the recorder's tests also Pillow and ffmpeg). Two checks of the navigation messages need openpilot's Python environment, and no openpilot running, because they send on its message bus: `python -m unittest discover bridge/tests -p test_navigate.py`.
 
 ## Limits
 

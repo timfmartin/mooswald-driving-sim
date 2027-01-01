@@ -54,6 +54,19 @@ def start_recording(video: Path, label: str) -> subprocess.Popen:
   return subprocess.Popen([sys.executable, str(RECORD), str(video), '--parent', str(os.getpid()), '--label', label], start_new_session=True)
 
 
+def plan_route(place: str, onnx: bool):
+  """A navigator to `place`, see mooswald/route.py. The desires reach the model only through mooswald/modeld_onnx.py."""
+  if not onnx:
+    sys.exit("--to needs --onnx: openpilot's own modeld does not take the route's desires")
+  from mooswald.route import Navigator, Net, destination
+  net = Net()
+  try:
+    goal, name = destination(net, place)
+  except ValueError as e:
+    sys.exit(f'--to: {e}')
+  return Navigator(net, goal, name)
+
+
 def find_openpilot(given: str | None) -> Path:
   places = [Path(given)] if given else [Path.cwd(), Path(os.environ.get('OPENPILOT_DIR', Path.home() / 'openpilot'))]
   for p in places:
@@ -76,6 +89,9 @@ def main():
   parser.add_argument('--onnx', nargs='?', const='', metavar='MODEL', help="run the driving model with onnxruntime instead of openpilot's "
                       'modeld, which is too slow on most PCs; openpilot must be started with BLOCK=modeld. Optionally another ONNX file')
   parser.add_argument('--onnx_threads', type=int, default=4, help='processor cores for --onnx (default: %(default)s)')
+  parser.add_argument('--to', metavar='PLACE', help='drive to this place like a navigation system: an id from src/starts.ts or x,z in '
+                      "the scene's metres (--to=-850,466 when x is negative). openpilot gets the route's turns and lane changes as "
+                      'desires for its model; needs --onnx')
   parser.add_argument('--record', type=Path, metavar='VIDEO', help="save what openpilot sees, with its path, lane lines and state drawn on top, "
                       'as an MP4 (needs ffmpeg). The file is finished when the bridge ends')
   args = parser.parse_args()
@@ -87,12 +103,14 @@ def main():
   except ImportError as e:
     sys.exit(f"{e}\nRun this in openpilot's Python environment: source .venv/bin/activate")
 
+  navigator = plan_route(args.to, args.onnx is not None) if args.to else None
   modeld = start_modeld(args.onnx or None, args.onnx_threads) if args.onnx is not None else None
   model = "openpilot's modeld" if args.onnx is None else f"{Path(args.onnx).name if args.onnx else 'driving_supercombo.onnx'} with onnxruntime"
-  recorder = start_recording(args.record.resolve(), f'{model} · Mooswald, {args.start}') if args.record else None
+  trip = f'{args.start} to {args.to}' if navigator else args.start
+  recorder = start_recording(args.record.resolve(), f'{model} · Mooswald, {trip}') if args.record else None
   queue: Queue = Queue()
   bridge = MooswaldBridge(not args.no_wide, page=PAGE, start=args.start, traffic=args.traffic, graphics=args.graphics, port=args.port, browser=args.browser,
-                          browser_args=args.browser_arg)
+                          browser_args=args.browser_arg, navigator=navigator)
   terminal = termios.tcgetattr(sys.stdin) if sys.stdin.isatty() else None
   process = bridge.run(queue)
 

@@ -4,6 +4,7 @@ Small stand-ins take the place of the openpilot modules that mooswald.world need
 """
 import contextlib
 import io
+import itertools
 import json
 import multiprocessing
 import subprocess
@@ -14,6 +15,7 @@ import time
 import types
 import unittest
 import urllib.error
+from unittest import mock
 import urllib.request
 from collections import namedtuple
 from math import atan, cos, pi, radians, sin
@@ -243,6 +245,32 @@ class Exchange(unittest.TestCase):
     time.sleep(world.HOLD)
     w.apply_controls(0.0, 0.0, 1.0)
     self.assertEqual(post(w.link, data)['brake'], 1.0)
+
+  def test_stops_at_the_destination(self):
+    from mooswald.route import Guidance
+    sent = []
+    plan = itertools.chain([Guidance('on route', remaining=20), Guidance('arrived', news='Arrived at the test')], itertools.repeat(Guidance('arrived')))
+    taken = type('MultiplePublishersError', (Exception,), {})
+    cereal = types.SimpleNamespace(messaging=types.SimpleNamespace(PubMaster=lambda services: types.SimpleNamespace(send=lambda *m: sent.append(m)),
+                                                                   MultiplePublishersError=taken))
+    with mock.patch.dict(sys.modules, {'openpilot.cereal': cereal}), mock.patch.object(world.navigate, 'instruction', lambda g, speed: g.state):
+      w, _, queue = self.start(wide=False, navigator=types.SimpleNamespace(update=lambda *_: next(plan)))
+      state = SimulatorState()
+      state.is_engaged = True
+      w.read_sensors(state)
+      with contextlib.redirect_stdout(io.StringIO()) as out:
+        post(w.link, body({**CAR, 'speed': 10}, 1))
+      self.assertEqual(sent, [('navInstruction', 'on route'), ('navInstruction', 'arrived')])
+      self.assertEqual(out.getvalue(), 'Arrived at the test. openpilot is off; press 2 to drive on\n')
+      self.assertEqual([queue.get(timeout=1), queue.get(timeout=1)], [('command', 'cruise_down'), ('command', 'cruise_cancel')])
+      w.apply_controls(0.0, 0.0, 0.0)  # still engaged for a moment
+      state.is_engaged = False
+      w.read_sensors(state)
+      w.apply_controls(0.0, 0.0, 0.0)
+      got = post(w.link, body({**CAR, 'speed': 10}, 1))
+      self.assertEqual((got['throttle'], got['brake'], got['engaged']), (0.0, world.STOP_BRAKE, False))
+      w.apply_controls(0.0, 0.5, 0.0)  # the driver takes over
+      self.assertEqual(post(w.link, body({**CAR, 'speed': 10}, 1))['throttle'], 0.5)
 
   def test_edge_of_the_district(self):
     w, _, queue = self.start(wide=False)

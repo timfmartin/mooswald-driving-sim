@@ -10,7 +10,7 @@ from openpilot.tools.sim.bridge.common import SimulatorBridge, control_cmd_gen
 from openpilot.tools.sim.lib import simulated_sensors
 from openpilot.tools.sim.lib.common import H, W, SimulatorState, World, vec3
 
-from mooswald import geo
+from mooswald import geo, navigate
 from mooswald.browser import Browser, describe
 from mooswald.car import steering_wheel_for
 from mooswald.link import HEIGHT, WIDTH, Link
@@ -20,6 +20,7 @@ HOLD = 0.3        # seconds a key press keeps working: the terminal reports pres
 AFTER_RESET = 2.0  # seconds without controls after a reset
 FIRST_FRAME = 240  # seconds to wait for the page to build the district
 SILENCE = 15       # seconds without a frame before the bridge gives up
+STOP_BRAKE = 0.3   # brake pedal with which the car stops at the destination, about 2 m/s^2
 STANDING = {'steer': 0.0, 'throttle': 0.0, 'brake': 0.0}
 
 
@@ -62,7 +63,7 @@ def nv12_camerad(base):
 
 class MooswaldWorld(World):
   def __init__(self, queue, dual_camera: bool, page: Path, start: str, port: int = 0, graphics: str = 'High', browser: str | None = None,
-               browser_args: list[str] | None = None, wanted=lambda: True, actuators=None, traffic: str = 'normal'):
+               browser_args: list[str] | None = None, wanted=lambda: True, actuators=None, traffic: str = 'normal', navigator=None):
     super().__init__(dual_camera)
     assert (W, H) == (WIDTH, HEIGHT), 'openpilot changed the size of its simulated cameras'
     blank = np.zeros((H * 3 // 2, W), np.uint8)
@@ -73,6 +74,10 @@ class MooswaldWorld(World):
     self._order, self._pedals, self._wheel, self._reset, self._quiet = STANDING, (0.0, 0.0, 0.0), (0.0, 0.0), False, 0.0
     self._gas = (0.0, 0.0)  # the driver's gas pedal while openpilot drives, and until when it counts
     self._told, self._frames = 0.0, 0
+    self.navigator, self._stopping, self._wheel_now = navigator, False, 0.0  # a route.Navigator when driving to a place
+    if navigator is not None:
+      from openpilot.cereal import messaging
+      self._nav, self._nav_taken = messaging.PubMaster(['navInstruction']), messaging.MultiplePublishersError
     self.link = Link(page, dual_camera, start, self._on_frame, self._get_order, port, graphics, traffic=traffic)
     print(f'Building the district, this can take a minute: {self.link.url}')
     self.browser = Browser(self.link.url, browser, browser_args) if browser != 'none' else None
@@ -108,8 +113,25 @@ class MooswaldWorld(World):
       self.queue.put(control_cmd_gen(command))
     self.road_image, self.wide_road_image = pictures[0], pictures[-1]
     self.car = car
+    if self.navigator is not None:
+      self._navigate(car)
     if self.image_lock.get_value() == 0:  # otherwise the previous picture is still waiting to be sent
       self.image_lock.release()
+
+  def _navigate(self, car: dict):
+    """Where the car is on its route, for openpilot as navInstruction. At the destination openpilot is switched off and the car stops."""
+    guidance = self.navigator.update(car['x'], car['z'], car['yaw'], time.monotonic())
+    if guidance.news:
+      print(guidance.news + ('. openpilot is off; press 2 to drive on' if guidance.state == 'arrived' else ''))
+    try:
+      self._nav.send('navInstruction', navigate.instruction(guidance, car['speed']))
+    except self._nav_taken:  # msgq allows one sender per message; the newest wins
+      print('Another program now sends navInstruction, so the route no longer reaches openpilot. Navigation is off.')
+      self.navigator = None
+      return
+    if guidance.state == 'arrived' and guidance.news:
+      self._stopping = True
+      self.queue.put(control_cmd_gen('cruise_cancel'))
 
   def _get_order(self) -> dict:
     reset, self._reset = self._reset, False
@@ -125,7 +147,10 @@ class MooswaldWorld(World):
       if now < self._gas[1]:  # pressing the gas overrides openpilot's longitudinal control, as in the car; it sends 0 meanwhile
         throttle, brake = max(throttle, self._gas[0]), 0.0
       self._order = {'steer': self._steer(steer_sim), 'throttle': throttle, 'brake': brake}
+    elif self._stopping and self.car is not None and self.car['speed'] > .05 and not (throttle_out or brake_out or steer_sim):
+      self._order = {'steer': self._wheel_now, 'throttle': 0.0, 'brake': STOP_BRAKE}  # at the destination, the wheel held where it was
     else:
+      self._stopping = False
       if throttle_out or brake_out:
         self._pedals = (float(throttle_out), float(brake_out), now + HOLD)
       if steer_sim:
@@ -143,7 +168,8 @@ class MooswaldWorld(World):
     actuators = self.actuators() if self.actuators is not None else None
     if actuators is None or self.car is None:
       return float(steer_sim)
-    return steering_wheel_for(float(actuators.curvature), float(self.car['speed']))
+    self._wheel_now = steering_wheel_for(float(actuators.curvature), float(self.car['speed']))
+    return self._wheel_now
 
   def read_state(self):
     now = time.monotonic()
